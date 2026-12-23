@@ -1,0 +1,540 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Private user account identity and role record. Never editable to escalate role.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "admin", "owner"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "pending_setup"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "email", "username", "displayName", "role", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "Profile": {
+      "title": "Profile",
+      "description": "Public creator profile metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "languageCode": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "videosCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "displayName", "createdAt", "updatedAt"]
+    },
+    "Video": {
+      "title": "Video",
+      "description": "Short-form vertical video record. New uploads always start as pending.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "creatorUsername": { "type": "string" },
+        "creatorDisplayName": { "type": "string" },
+        "caption": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "thumbnailUrl": { "type": "string" },
+        "posterKey": { "type": "string" },
+        "languageCode": { "type": "string" },
+        "category": { "type": "string" },
+        "hashtags": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "pending", "approved", "rejected", "removed"] },
+        "rejectionReason": { "type": "string" },
+        "downloadAllowed": { "type": "boolean" },
+        "durationSec": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "savesCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "licenseVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "creatorUsername", "caption", "languageCode", "category", "status", "createdAt", "updatedAt"]
+    },
+    "Hashtag": {
+      "title": "Hashtag",
+      "description": "Hashtag directory entry.",
+      "type": "object",
+      "properties": {
+        "tag": { "type": "string" },
+        "videosCount": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tag", "videosCount", "createdAt"]
+    },
+    "VideoHashtag": {
+      "title": "VideoHashtag",
+      "description": "Join relation between a video and a hashtag.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string" },
+        "tag": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "tag", "userId", "createdAt"]
+    },
+    "Like": {
+      "title": "Like",
+      "description": "Unique per user per video (docId = {videoId}_{userId}).",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "userId", "createdAt"]
+    },
+    "Save": {
+      "title": "Save",
+      "description": "Private saved video bookmark visible only to its owner.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "userId", "createdAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "Comments and threaded replies on approved videos.",
+      "type": "object",
+      "properties": {
+        "videoId": { "type": "string" },
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "parentCommentId": { "type": "string" },
+        "body": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["videoId", "userId", "username", "body", "createdAt", "updatedAt"]
+    },
+    "CommentLike": {
+      "title": "CommentLike",
+      "description": "Unique per user per comment.",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "userId", "createdAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "Unique follower -> following relation.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string" },
+        "followingId": { "type": "string" },
+        "followingUsername": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "followingId", "createdAt"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "User block relation private to blocker.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "blockedUserId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "blockedUserId", "createdAt"]
+    },
+    "Report": {
+      "title": "Report",
+      "description": "Abuse/content report for videos, comments, or users.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["video", "comment", "user"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetType", "targetId", "reason", "status", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification scoped strictly to recipient userId.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "category": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "category", "read", "createdAt"]
+    },
+    "Language": {
+      "title": "Language",
+      "description": "Supported platform language record (41 documented languages).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "nativeName": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "scheduled": { "type": "boolean" },
+        "spellCheckAvailable": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "nativeName", "enabled", "scheduled", "spellCheckAvailable", "sortOrder"]
+    },
+    "SearchHistory": {
+      "title": "SearchHistory",
+      "description": "Private search history scoped to userId.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "query": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "query", "createdAt"]
+    },
+    "Ad": {
+      "title": "Ad",
+      "description": "Advertiser campaign record requiring Owner approval.",
+      "type": "object",
+      "properties": {
+        "advertiserId": { "type": "string" },
+        "title": { "type": "string" },
+        "headline": { "type": "string" },
+        "targetUrl": { "type": "string" },
+        "budgetInr": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string" },
+        "impressions": { "type": "integer" },
+        "clicks": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["advertiserId", "title", "budgetInr", "status", "createdAt", "updatedAt"]
+    },
+    "AdEvent": {
+      "title": "AdEvent",
+      "description": "Impression/click tracking event for approved ads.",
+      "type": "object",
+      "properties": {
+        "adId": { "type": "string" },
+        "userId": { "type": "string" },
+        "eventType": { "type": "string", "enum": ["impression", "click"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["adId", "userId", "eventType", "createdAt"]
+    },
+    "FeatureFlag": {
+      "title": "FeatureFlag",
+      "description": "Owner-controlled feature flag (8 documented + 9th unconfirmed placeholder reported honestly).",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "label": { "type": "string" },
+        "description": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "label", "enabled", "updatedBy", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform metadata settings.",
+      "type": "object",
+      "properties": {
+        "key": { "type": "string" },
+        "value": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["key", "value", "updatedBy", "updatedAt"]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Release notes and build history.",
+      "type": "object",
+      "properties": {
+        "versionName": { "type": "string" },
+        "channel": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionName", "channel", "notes", "status", "createdAt"]
+    },
+    "CreatorEarnings": {
+      "title": "CreatorEarnings",
+      "description": "Creator earnings ledger scoped strictly to creator userId or Owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "period": { "type": "string" },
+        "amountInr": { "type": "number" },
+        "source": { "type": "string" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "period", "amountInr", "source", "status", "createdAt"]
+    },
+    "Withdrawal": {
+      "title": "Withdrawal",
+      "description": "Withdrawal request requiring Owner approval and verified payment provider.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "amountInr": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "on_hold"] },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "amountInr", "status", "createdAt", "updatedAt"]
+    },
+    "ControlAuditLog": {
+      "title": "ControlAuditLog",
+      "description": "Immutable audit log of Owner feature flag, moderation, and platform changes.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "action": { "type": "string" },
+        "target": { "type": "string" },
+        "previousValue": { "type": "string" },
+        "newValue": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "action", "target", "previousValue", "newValue", "createdAt"]
+    },
+    "MonetizationApplication": {
+      "title": "MonetizationApplication",
+      "description": "Creator monetization eligibility application.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "CreatorGift": {
+      "title": "CreatorGift",
+      "description": "Virtual gift ledger entry.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "creatorId": { "type": "string" },
+        "giftName": { "type": "string" },
+        "valueInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "creatorId", "giftName", "valueInr", "createdAt"]
+    },
+    "FraudFlag": {
+      "title": "FraudFlag",
+      "description": "Owner-only fraud alert record.",
+      "type": "object",
+      "properties": {
+        "targetUserId": { "type": "string" },
+        "reason": { "type": "string" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high"] },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetUserId", "reason", "severity", "resolved", "createdAt"]
+    },
+    "CreatorPayoutDetails": {
+      "title": "CreatorPayoutDetails",
+      "description": "Private payout configuration visible strictly to creator or Owner. Never stores raw card/bank passwords.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "accountHolderName": { "type": "string" },
+        "payoutMethod": { "type": "string" },
+        "maskedReference": { "type": "string" },
+        "verified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountHolderName", "payoutMethod", "maskedReference", "verified", "updatedAt"]
+    },
+    "MonetizationActivity": {
+      "title": "MonetizationActivity",
+      "description": "Monetization ledger activity record.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "summary": { "type": "string" },
+        "amountInr": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "summary", "amountInr", "createdAt"]
+    },
+    "Advertiser": {
+      "title": "Advertiser",
+      "description": "Registered advertiser business account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "businessName": { "type": "string" },
+        "contactEmail": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessName", "contactEmail", "status", "createdAt"]
+    },
+    "AdPayment": {
+      "title": "AdPayment",
+      "description": "Ad payment ledger record.",
+      "type": "object",
+      "properties": {
+        "advertiserId": { "type": "string" },
+        "adId": { "type": "string" },
+        "amountInr": { "type": "number" },
+        "status": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["advertiserId", "adId", "amountInr", "status", "createdAt"]
+    },
+    "AdRenewalRequest": {
+      "title": "AdRenewalRequest",
+      "description": "Request to renew an approved ad campaign.",
+      "type": "object",
+      "properties": {
+        "advertiserId": { "type": "string" },
+        "adId": { "type": "string" },
+        "additionalBudgetInr": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["advertiserId", "adId", "additionalBudgetInr", "status", "createdAt"]
+    },
+    "AppDownload": {
+      "title": "AppDownload",
+      "description": "Install/download tracking event.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "platform": { "type": "string" },
+        "versionName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "platform", "versionName", "createdAt"]
+    },
+    "MonetizationMilestone": {
+      "title": "MonetizationMilestone",
+      "description": "Monetization milestone definitions.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "targetFollowers": { "type": "integer" },
+        "targetViews": { "type": "integer" },
+        "rewardLabel": { "type": "string" },
+        "sortOrder": { "type": "integer" }
+      },
+      "required": ["title", "targetFollowers", "targetViews", "rewardLabel", "sortOrder"]
+    },
+    "AppVersion": {
+      "title": "AppVersion",
+      "description": "Registered version metadata.",
+      "type": "object",
+      "properties": {
+        "versionCode": { "type": "integer" },
+        "versionName": { "type": "string" },
+        "minSupported": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["versionCode", "versionName", "minSupported", "createdAt"]
+    },
+    "ProblemReport": {
+      "title": "ProblemReport",
+      "description": "User-submitted bug or support ticket.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "subject": { "type": "string" },
+        "description": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "triaged", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "subject", "description", "status", "createdAt"]
+    },
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Trusted Admin role assignment registry managed exclusively by Owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "grantedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "grantedBy", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/Users/{userId}": { "schema": "User", "description": "Private user account records" },
+    "/Profiles/{userId}": { "schema": "Profile", "description": "Public creator profiles" },
+    "/Videos/{videoId}": { "schema": "Video", "description": "Short-form vertical videos" },
+    "/Hashtags/{tagId}": { "schema": "Hashtag", "description": "Hashtag directory" },
+    "/VideoHashtags/{linkId}": { "schema": "VideoHashtag", "description": "Video-hashtag join links" },
+    "/Likes/{likeId}": { "schema": "Like", "description": "Unique video likes" },
+    "/Saves/{saveId}": { "schema": "Save", "description": "Private saved video bookmarks" },
+    "/Comments/{commentId}": { "schema": "Comment", "description": "Video comments and replies" },
+    "/CommentLikes/{likeId}": { "schema": "CommentLike", "description": "Unique comment likes" },
+    "/Follows/{followId}": { "schema": "Follow", "description": "Unique follow relationships" },
+    "/Blocks/{blockId}": { "schema": "Block", "description": "Private user block list" },
+    "/Reports/{reportId}": { "schema": "Report", "description": "Content and user reports" },
+    "/Notifications/{notificationId}": { "schema": "Notification", "description": "User notifications" },
+    "/Languages/{langCode}": { "schema": "Language", "description": "41 documented platform languages" },
+    "/SearchHistory/{entryId}": { "schema": "SearchHistory", "description": "Private user search history" },
+    "/Ads/{adId}": { "schema": "Ad", "description": "Advertiser campaigns" },
+    "/AdEvents/{eventId}": { "schema": "AdEvent", "description": "Ad impression and click events" },
+    "/FeatureFlags/{flagKey}": { "schema": "FeatureFlag", "description": "Owner feature flags" },
+    "/PlatformSettings/{settingKey}": { "schema": "PlatformSettings", "description": "Global settings" },
+    "/AppReleases/{releaseId}": { "schema": "AppRelease", "description": "App release notes" },
+    "/CreatorEarnings/{entryId}": { "schema": "CreatorEarnings", "description": "Creator earnings ledger" },
+    "/Withdrawals/{withdrawalId}": { "schema": "Withdrawal", "description": "Creator withdrawal requests" },
+    "/ControlAuditLog/{logId}": { "schema": "ControlAuditLog", "description": "Immutable Owner audit logs" },
+    "/MonetizationApplications/{appId}": { "schema": "MonetizationApplication", "description": "Monetization applications" },
+    "/CreatorGifts/{giftId}": { "schema": "CreatorGift", "description": "Creator virtual gifts" },
+    "/FraudFlags/{flagId}": { "schema": "FraudFlag", "description": "Owner fraud flags" },
+    "/CreatorPayoutDetails/{userId}": { "schema": "CreatorPayoutDetails", "description": "Private payout details" },
+    "/MonetizationActivity/{activityId}": { "schema": "MonetizationActivity", "description": "Monetization activity log" },
+    "/Advertisers/{advertiserId}": { "schema": "Advertiser", "description": "Advertiser accounts" },
+    "/AdPayments/{paymentId}": { "schema": "AdPayment", "description": "Ad payment records" },
+    "/AdRenewalRequests/{requestId}": { "schema": "AdRenewalRequest", "description": "Ad renewal requests" },
+    "/AppDownloads/{downloadId}": { "schema": "AppDownload", "description": "App download tracking" },
+    "/MonetizationMilestones/{milestoneId}": { "schema": "MonetizationMilestone", "description": "Monetization milestones" },
+    "/AppVersions/{versionId}": { "schema": "AppVersion", "description": "App version registry" },
+    "/ProblemReports/{reportId}": { "schema": "ProblemReport", "description": "User support tickets" },
+    "/admins/{adminUid}": { "schema": "AdminRegistry", "description": "Trusted admin role registry" }
+  }
+}

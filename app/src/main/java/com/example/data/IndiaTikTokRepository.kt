@@ -1,0 +1,1764 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class IndiaTikTokRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    companion object {
+        const val MAX_SONG_TITLE_LENGTH = 120
+        const val MAX_SINGER_NAME_LENGTH = 100
+        const val MAX_MUSIC_DURATION_SEC = 600L // 10 minutes max (matches firestore.rules)
+
+        fun sanitizeVideoSongTitle(raw: String): String? =
+            raw.trim().take(MAX_SONG_TITLE_LENGTH).ifBlank { null }
+
+        fun sanitizeVideoSingerName(raw: String): String? =
+            raw.trim().take(MAX_SINGER_NAME_LENGTH).ifBlank { null }
+
+        fun validateMusicTrackMetadata(
+            title: String,
+            singer: String,
+            durationSec: Long,
+        ): Result<Triple<String, String, Long>> {
+            val cleanTitle = title.trim()
+            val cleanSinger = singer.trim()
+            if (cleanTitle.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Song title is required."))
+            }
+            if (cleanTitle.length > MAX_SONG_TITLE_LENGTH) {
+                return Result.failure(
+                    IllegalArgumentException("Song title must be $MAX_SONG_TITLE_LENGTH characters or fewer.")
+                )
+            }
+            if (cleanSinger.isEmpty()) {
+                return Result.failure(IllegalArgumentException("Singer / artist name is required."))
+            }
+            if (cleanSinger.length > MAX_SINGER_NAME_LENGTH) {
+                return Result.failure(
+                    IllegalArgumentException("Singer / artist name must be $MAX_SINGER_NAME_LENGTH characters or fewer.")
+                )
+            }
+            if (durationSec < 0L || durationSec > MAX_MUSIC_DURATION_SEC) {
+                return Result.failure(
+                    IllegalArgumentException("Duration must be between 0 and $MAX_MUSIC_DURATION_SEC seconds (max 10 minutes).")
+                )
+            }
+            return Result.success(Triple(cleanTitle, cleanSinger, durationSec))
+        }
+
+        fun safeDecrementedCount(currentCount: Long): Long? =
+            if (currentCount > 0L) currentCount - 1L else null
+    }
+
+    private fun requireUid(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    private fun isCurrentUserOwner(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.email.equals(SeedCatalog.OWNER_EMAIL, ignoreCase = true) && user.isEmailVerified
+    }
+
+    private fun safeId(raw: String): String =
+        raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120).ifBlank { "item" }
+
+    // --- Real-Time Observed Streams ---
+
+    fun observeCurrentUser(uid: String): Flow<UserRecord?> =
+        db.collection("Users").document(uid).snapshots()
+            .map { it.toObject(UserRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeApprovedVideos(): Flow<List<VideoRecord>> =
+        db.collection("Videos")
+            .whereEqualTo("status", "approved")
+            .snapshots()
+            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyVideos(uid: String): Flow<List<VideoRecord>> =
+        db.collection("Videos")
+            .whereEqualTo("userId", uid)
+            .snapshots()
+            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAllVideosForModeration(): Flow<List<VideoRecord>> =
+        db.collection("Videos")
+            .whereIn("status", listOf("pending", "approved", "rejected", "removed", "draft"))
+            .snapshots()
+            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    suspend fun fetchVideoById(videoId: String): Result<VideoRecord?> {
+        val cleanId = videoId.trim()
+        if (cleanId.isEmpty()) return Result.success(null)
+        SeedCatalog.licensedPreviewVideos.firstOrNull { it.id == cleanId }?.let {
+            return Result.success(it)
+        }
+        return runCatching {
+            val snap = db.collection("Videos").document(cleanId).get().await()
+            if (!snap.exists()) null
+            else snap.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
+    fun observeProfiles(): Flow<List<ProfileRecord>> =
+        db.collection("Profiles").snapshots()
+            .map { snap -> snap.toObjects(ProfileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeHashtags(): Flow<List<HashtagRecord>> =
+        db.collection("Hashtags").snapshots()
+            .map { snap -> snap.toObjects(HashtagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyLikes(uid: String): Flow<Set<String>> =
+        db.collection("Likes").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.getString("videoId") }.toSet() }
+
+    fun observeMySaves(uid: String): Flow<Set<String>> =
+        db.collection("Saves").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.getString("videoId") }.toSet() }
+
+    fun observeMyFollows(uid: String): Flow<Set<String>> =
+        db.collection("Follows").whereEqualTo("followerId", uid).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.getString("followingId") }.toSet() }
+
+    fun observeFollowersOf(targetUserId: String): Flow<List<FollowRecord>> =
+        db.collection("Follows").whereEqualTo("followingId", targetUserId).snapshots()
+            .map { snap -> snap.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeFollowingOf(userId: String): Flow<List<FollowRecord>> =
+        db.collection("Follows").whereEqualTo("followerId", userId).snapshots()
+            .map { snap -> snap.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyCommentLikes(uid: String): Flow<Set<String>> =
+        db.collection("CommentLikes").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.getString("commentId") }.toSet() }
+
+    fun observeMyBlocks(uid: String): Flow<Set<String>> =
+        db.collection("Blocks").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.documents.mapNotNull { it.getString("blockedUserId") }.toSet() }
+
+    fun observeComments(videoId: String): Flow<List<CommentRecord>> =
+        db.collection("Comments").whereEqualTo("videoId", videoId).snapshots()
+            .map { snap -> snap.toObjects(CommentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyNotifications(uid: String): Flow<List<NotificationRecord>> =
+        db.collection("Notifications").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.toObjects(NotificationRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMySearchHistory(uid: String): Flow<List<SearchHistoryRecord>> =
+        db.collection("SearchHistory").whereEqualTo("userId", uid).snapshots()
+            .map { snap -> snap.toObjects(SearchHistoryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeFeatureFlags(): Flow<List<FeatureFlagRecord>> =
+        db.collection("FeatureFlags").snapshots()
+            .map { snap -> snap.toObjects(FeatureFlagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeLanguages(): Flow<List<LanguageRecord>> =
+        db.collection("Languages").snapshots()
+            .map { snap -> snap.toObjects(LanguageRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeApprovedAds(): Flow<List<AdRecord>> =
+        db.collection("Ads").whereEqualTo("status", "approved").snapshots()
+            .map { snap -> snap.toObjects(AdRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyAds(uid: String): Flow<List<AdRecord>> =
+        db.collection("Ads").whereEqualTo("advertiserId", uid).snapshots()
+            .map { snap -> snap.toObjects(AdRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAllAdsForOwner(): Flow<List<AdRecord>> =
+        db.collection("Ads").whereIn("status", listOf("pending", "approved", "rejected")).snapshots()
+            .map { snap -> snap.toObjects(AdRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAuditLogs(): Flow<List<ControlAuditLogRecord>> =
+        db.collection("ControlAuditLog").snapshots()
+            .map { snap -> snap.toObjects(ControlAuditLogRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeReleases(): Flow<List<AppReleaseRecord>> =
+        db.collection("AppReleases").snapshots()
+            .map { snap -> snap.toObjects(AppReleaseRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyMonetizationApps(uid: String, isOwner: Boolean): Flow<List<MonetizationApplicationRecord>> {
+        val query = if (isOwner) db.collection("MonetizationApplications")
+        else db.collection("MonetizationApplications").whereEqualTo("userId", uid)
+        return query.snapshots().map {
+            it.toObjects(MonetizationApplicationRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
+    fun observeMyWithdrawals(uid: String, isOwner: Boolean): Flow<List<WithdrawalRecord>> {
+        val query = if (isOwner) db.collection("Withdrawals")
+        else db.collection("Withdrawals").whereEqualTo("userId", uid)
+        return query.snapshots().map {
+            it.toObjects(WithdrawalRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
+    fun observeFraudFlags(): Flow<List<FraudFlagRecord>> =
+        db.collection("FraudFlags").snapshots()
+            .map { it.toObjects(FraudFlagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeProblemReports(uid: String, isOwner: Boolean): Flow<List<ProblemReportRecord>> {
+        val query = if (isOwner) db.collection("ProblemReports")
+        else db.collection("ProblemReports").whereEqualTo("userId", uid)
+        return query.snapshots().map {
+            it.toObjects(ProblemReportRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+    }
+
+    fun observeMilestones(): Flow<List<MonetizationMilestoneRecord>> =
+        db.collection("MonetizationMilestones").snapshots()
+            .map { it.toObjects(MonetizationMilestoneRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMusicTracks(activeOnly: Boolean): Flow<List<MusicTrackRecord>> {
+        val query = if (activeOnly) {
+            db.collection("MusicTracks").whereEqualTo("active", true)
+        } else {
+            db.collection("MusicTracks")
+        }
+        return query.snapshots().map { snap ->
+            snap.toObjects(MusicTrackRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .sortedWith(compareByDescending<MusicTrackRecord> { it.createdAt?.seconds ?: 0L }.thenBy { it.title.lowercase() })
+        }
+    }
+
+    // --- Bootstrapping User & Profile ---
+
+    suspend fun ensureUserAndProfile(
+        email: String,
+        displayName: String,
+        preferredUsername: String? = null,
+    ): Result<Unit> = runSafe(OperationType.WRITE, "Users") {
+        val uid = requireUid()
+        val userRef = db.collection("Users").document(uid)
+        val userSnap = userRef.get().await()
+        val ownerMatch = isCurrentUserOwner()
+        val resolvedUsername = (preferredUsername ?: if (ownerMatch) SeedCatalog.OWNER_USERNAME else email.substringBefore("@"))
+            .lowercase()
+            .replace(Regex("[^a-z0-9_]"), "_")
+            .take(32)
+            .let { if (it.length < 3) "${it}_user" else it }
+        val resolvedDisplay = if (ownerMatch) SeedCatalog.OWNER_DISPLAY_NAME
+        else displayName.ifBlank { resolvedUsername }.take(60)
+
+        if (!userSnap.exists()) {
+            val userPayload = mapOf(
+                "userId" to uid,
+                "email" to email.ifBlank { "user@indiatiktok.local" }.take(160),
+                "username" to resolvedUsername,
+                "displayName" to resolvedDisplay,
+                "role" to if (ownerMatch) "owner" else "user",
+                "accountStatus" to "active",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            userRef.set(userPayload).await()
+        }
+
+        val profileRef = db.collection("Profiles").document(uid)
+        if (!profileRef.get().await().exists()) {
+            val profilePayload = mapOf(
+                "userId" to uid,
+                "username" to resolvedUsername,
+                "displayName" to resolvedDisplay,
+                "bio" to if (ownerMatch) "Founder & Owner of INDIA TIKTOK" else "Creating short films on INDIA TIKTOK",
+                "languageCode" to SeedCatalog.DEFAULT_LOCALE,
+                "verified" to ownerMatch,
+                "followersCount" to 0L,
+                "followingCount" to 0L,
+                "likesCount" to 0L,
+                "videosCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            profileRef.set(profilePayload).await()
+        }
+    }
+
+    suspend fun updateProfileSetup(
+        username: String,
+        displayName: String,
+        bio: String,
+        languageCode: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Profiles") {
+        val uid = requireUid()
+        val cleanUser = username.trim().lowercase().replace(Regex("[^a-z0-9_]"), "_").take(40)
+        require(cleanUser.length >= 3) { "Username must be at least 3 characters." }
+        val cleanDisplay = displayName.trim().take(60)
+        require(cleanDisplay.isNotEmpty()) { "Display name is required." }
+
+        db.collection("Users").document(uid).update(
+            mapOf(
+                "username" to cleanUser,
+                "displayName" to cleanDisplay,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+
+        db.collection("Profiles").document(uid).update(
+            mapOf(
+                "username" to cleanUser,
+                "displayName" to cleanDisplay,
+                "bio" to bio.trim().take(300),
+                "languageCode" to languageCode.take(16),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    // --- Video Upload (ALWAYS pending) & Moderation ---
+
+    suspend fun submitPendingVideo(
+        creatorUsername: String,
+        creatorDisplayName: String,
+        caption: String,
+        languageCode: String,
+        category: String,
+        hashtagsInput: String,
+        posterKey: String,
+        downloadAllowed: Boolean,
+        videoUriHint: String,
+        mediaType: String = "video",
+        mimeType: String = "",
+        sizeBytes: Long = 0L,
+        durationSec: Long = 0L,
+        musicId: String = "",
+        songTitle: String = "",
+        singerName: String = "",
+        onProgress: (Float?, String) -> Unit = { _, _ -> },
+    ): Result<VideoUploadOutcome> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val docRef = db.collection("Videos").document()
+        val isPhoto = mediaType.equals("photo", ignoreCase = true)
+        val cleanMediaType = if (isPhoto) "photo" else "video"
+        val resolvedMime = mimeType.ifBlank { if (isPhoto) "image/jpeg" else "video/mp4" }
+        return try {
+            val cleanCaption = caption.trim().take(500)
+            require(cleanCaption.isNotEmpty()) { "Caption is required." }
+            if (!isPhoto) {
+                FirebaseStorageHelper.validateVideoDuration(durationSec).getOrThrow()
+            }
+            val tags = hashtagsInput.split(Regex("[\\s,#]+"))
+                .map { it.trim().lowercase().take(32) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(10)
+
+            var finalVideoUrl = if (isPhoto) "" else videoUriHint.trim()
+            var finalThumbnailUrl = if (isPhoto) videoUriHint.trim() else ""
+            var storagePath = ""
+            var storageSynced = FirebaseStorageHelper.isRemoteHttpsUrl(videoUriHint.trim())
+            var storageNote = when {
+                storageSynced -> "Remote HTTPS ${if (isPhoto) "photo" else "video"} URL linked."
+                videoUriHint.isBlank() -> "No file selected; saved metadata only (NOT uploaded to cloud)."
+                else -> "Local file NOT synced to cloud yet."
+            }
+
+            if (FirebaseStorageHelper.isLocalUploadableUri(videoUriHint.trim())) {
+                // Pre-check size & MIME locally before sending bytes to protect free-tier quota
+                FirebaseStorageHelper.validateUploadSizeAndMime(resolvedMime, sizeBytes).getOrThrow()
+                val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedMime, isVideo = !isPhoto)
+                val targetPath = if (isPhoto) {
+                    FirebaseStorageHelper.buildUserImagePath(uid, docRef.id, ext)
+                } else {
+                    FirebaseStorageHelper.buildUserVideoPath(uid, docRef.id, ext)
+                }
+                val label = if (isPhoto) "photo" else "video"
+                onProgress(0.05f, "Uploading $label to Firebase Storage…")
+                val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+                    localUriString = videoUriHint.trim(),
+                    storagePath = targetPath,
+                    contentType = resolvedMime,
+                    onProgress = { pct -> onProgress(pct, "Uploading $label… ${(pct * 100).toInt()}%") },
+                )
+                if (uploadRes.isSuccess) {
+                    val uploaded = uploadRes.getOrThrow()
+                    if (isPhoto) {
+                        finalThumbnailUrl = uploaded.downloadUrl
+                        finalVideoUrl = ""
+                    } else {
+                        finalVideoUrl = uploaded.downloadUrl
+                    }
+                    storagePath = uploaded.storagePath
+                    storageSynced = true
+                    storageNote = "Synced to Firebase Storage for cross-device viewing & sharing."
+                } else {
+                    storageSynced = false
+                    val errText = uploadRes.exceptionOrNull()?.message
+                        ?: "Firebase Storage bucket not yet enabled."
+                    storageNote = "NOT synced to cloud ($errText)"
+                }
+            }
+
+            onProgress(null, "Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…")
+            val payload = mapOf(
+                "userId" to uid,
+                "creatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
+                "creatorDisplayName" to creatorDisplayName.ifBlank { creatorUsername }.take(60),
+                "caption" to cleanCaption,
+                "videoUrl" to finalVideoUrl.take(1000).ifBlank { null },
+                "thumbnailUrl" to finalThumbnailUrl.take(1000).ifBlank { null },
+                "storagePath" to storagePath.take(500),
+                "storageSynced" to storageSynced,
+                "mediaType" to cleanMediaType,
+                "musicId" to musicId.trim().take(128).ifBlank { null },
+                "songTitle" to sanitizeVideoSongTitle(songTitle),
+                "singerName" to sanitizeVideoSingerName(singerName),
+                "posterKey" to posterKey.take(64),
+                "languageCode" to languageCode.take(16),
+                "category" to category.take(40),
+                "hashtags" to tags,
+                "status" to "pending", // Strict moderation rule: new uploads start pending
+                "downloadAllowed" to downloadAllowed,
+                "durationSec" to if (isPhoto) 0L else durationSec.coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC),
+                "viewsCount" to 0L,
+                "likesCount" to 0L,
+                "commentsCount" to 0L,
+                "savesCount" to 0L,
+                "sharesCount" to 0L,
+                "licenseVerified" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null } as Map<String, Any>
+
+            docRef.set(payload).await()
+            tags.forEach { tag ->
+                val tagId = safeId(tag)
+                val linkId = safeId("${docRef.id}_$tagId")
+                db.collection("VideoHashtags").document(linkId).set(
+                    mapOf(
+                        "videoId" to docRef.id,
+                        "tag" to tag,
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+                val tagRef = db.collection("Hashtags").document(tagId)
+                if (!tagRef.get().await().exists()) {
+                    tagRef.set(
+                        mapOf(
+                            "tag" to tag,
+                            "videosCount" to 1L,
+                            "viewsCount" to 0L,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+            Result.success(
+                VideoUploadOutcome(
+                    videoId = docRef.id,
+                    storageSynced = storageSynced,
+                    storageNote = storageNote,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMyUploadedMedia(video: VideoRecord): Result<Unit> =
+        runSafe(OperationType.DELETE, "Videos/${video.id}") {
+            val uid = requireUid()
+            val canDelete = video.userId == uid || isCurrentUserOwner()
+            check(canDelete) { "Permission denied: you can only delete your own uploaded files." }
+            if (video.storagePath.isNotBlank()) {
+                FirebaseStorageHelper.deleteObject(video.storagePath)
+            }
+            db.collection("Videos").document(video.id).delete().await()
+        }
+
+    // --- Owner-Managed Music Library (Authorized & Licensed Tracks Only) ---
+
+    suspend fun addMusicTrack(
+        title: String,
+        singer: String,
+        languageCode: String,
+        languageName: String,
+        category: String,
+        durationSec: Long,
+        audioUriOrUrl: String,
+        audioMimeType: String,
+        audioSizeBytes: Long,
+        coverUriOrUrl: String,
+        coverMimeType: String,
+        coverSizeBytes: Long,
+        licenseNote: String,
+        copyrightConfirmed: Boolean,
+        active: Boolean = true,
+        onProgress: (Float?, String) -> Unit = { _, _ -> },
+    ): Result<Pair<String, Boolean>> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val email = auth.currentUser?.email.orEmpty()
+        if (!isCurrentUserOwner()) return Result.failure(SecurityException("Only the authorized Owner can add music tracks."))
+        val (cleanTitle, cleanSinger, validDurationSec) = validateMusicTrackMetadata(
+            title = title,
+            singer = singer,
+            durationSec = durationSec,
+        ).getOrElse { return Result.failure(it) }
+        if (!copyrightConfirmed) return Result.failure(IllegalArgumentException("Please confirm you own or have permission/license to use this song."))
+
+        val docRef = db.collection("MusicTracks").document()
+        return try {
+            var finalAudioUrl = audioUriOrUrl.trim()
+            var audioStoragePath = ""
+            var storageSynced = FirebaseStorageHelper.isRemoteHttpsUrl(finalAudioUrl)
+
+            if (FirebaseStorageHelper.isLocalUploadableUri(finalAudioUrl)) {
+                val resolvedAudioMime = audioMimeType.ifBlank { "audio/mpeg" }
+                FirebaseStorageHelper.validateMusicAudio(resolvedAudioMime, audioSizeBytes).getOrThrow()
+                val ext = FirebaseStorageHelper.inferAudioExtension(resolvedAudioMime)
+                val targetPath = FirebaseStorageHelper.buildMusicAudioPath(docRef.id, ext)
+                onProgress(0.08f, "Uploading audio preview to Firebase Storage…")
+                val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+                    localUriString = finalAudioUrl,
+                    storagePath = targetPath,
+                    contentType = resolvedAudioMime,
+                    onProgress = { pct -> onProgress(pct * 0.75f, "Uploading audio… ${(pct * 100).toInt()}%") },
+                )
+                if (uploadRes.isSuccess) {
+                    val uploaded = uploadRes.getOrThrow()
+                    finalAudioUrl = uploaded.downloadUrl
+                    audioStoragePath = uploaded.storagePath
+                    storageSynced = true
+                } else {
+                    storageSynced = false
+                    val errText = uploadRes.exceptionOrNull()?.message ?: "Firebase Storage bucket not enabled."
+                    return Result.failure(IllegalStateException("Audio NOT uploaded to cloud: $errText"))
+                }
+            }
+
+            var finalCoverUrl = coverUriOrUrl.trim()
+            var coverStoragePath = ""
+            if (FirebaseStorageHelper.isLocalUploadableUri(finalCoverUrl)) {
+                val resolvedCoverMime = coverMimeType.ifBlank { "image/jpeg" }
+                FirebaseStorageHelper.validateUploadSizeAndMime(resolvedCoverMime, coverSizeBytes).getOrThrow()
+                val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedCoverMime, isVideo = false)
+                val coverPath = FirebaseStorageHelper.buildMusicCoverPath(docRef.id, ext)
+                onProgress(0.8f, "Uploading cover artwork…")
+                val coverRes = FirebaseStorageHelper.uploadLocalUri(
+                    localUriString = finalCoverUrl,
+                    storagePath = coverPath,
+                    contentType = resolvedCoverMime,
+                    onProgress = { pct -> onProgress(0.8f + (pct * 0.15f), "Uploading cover… ${(pct * 100).toInt()}%") },
+                )
+                if (coverRes.isSuccess) {
+                    val uploadedCover = coverRes.getOrThrow()
+                    finalCoverUrl = uploadedCover.downloadUrl
+                    coverStoragePath = uploadedCover.storagePath
+                } else {
+                    finalCoverUrl = ""
+                }
+            }
+
+            onProgress(null, "Saving track to Cloud Firestore…")
+            val payload = mapOf(
+                "title" to cleanTitle,
+                "singer" to cleanSinger,
+                "languageCode" to languageCode.trim().ifBlank { "en-IN" }.take(16),
+                "languageName" to languageName.trim().ifBlank { "English" }.take(40),
+                "category" to category.trim().ifBlank { "General" }.take(40),
+                "durationSec" to validDurationSec,
+                "audioUrl" to finalAudioUrl.take(1000),
+                "audioStoragePath" to audioStoragePath.take(500),
+                "coverUrl" to finalCoverUrl.take(1000),
+                "coverStoragePath" to coverStoragePath.take(500),
+                "licenseNote" to licenseNote.trim().take(300),
+                "copyrightConfirmed" to true,
+                "storageSynced" to storageSynced,
+                "active" to active,
+                "usageCount" to 0L,
+                "addedByUid" to uid,
+                "addedByEmail" to email.ifBlank { SeedCatalog.OWNER_EMAIL }.take(160),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            docRef.set(payload).await()
+            writeAuditLog(uid, email, "add_music_track", docRef.id, "-", "$cleanTitle — $cleanSinger (${languageCode.take(8)})")
+            onProgress(1f, "Done")
+            Result.success(docRef.id to storageSynced)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateMusicTrack(
+        track: MusicTrackRecord,
+        title: String,
+        singer: String,
+        languageCode: String,
+        languageName: String,
+        category: String,
+        durationSec: Long,
+        audioUriOrUrl: String,
+        audioMimeType: String,
+        audioSizeBytes: Long,
+        coverUriOrUrl: String,
+        coverMimeType: String,
+        coverSizeBytes: Long,
+        licenseNote: String,
+        copyrightConfirmed: Boolean,
+        active: Boolean,
+        onProgress: (Float?, String) -> Unit = { _, _ -> },
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "MusicTracks/${track.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Only the authorized Owner can edit music tracks." }
+        val (cleanTitle, cleanSinger, validDurationSec) = validateMusicTrackMetadata(
+            title = title,
+            singer = singer,
+            durationSec = durationSec,
+        ).getOrThrow()
+        require(copyrightConfirmed) { "Copyright / license confirmation is required." }
+
+        var finalAudioUrl = audioUriOrUrl.trim().ifBlank { track.audioUrl }
+        var audioStoragePath = track.audioStoragePath
+        var storageSynced = track.storageSynced || FirebaseStorageHelper.isRemoteHttpsUrl(finalAudioUrl)
+
+        if (FirebaseStorageHelper.isLocalUploadableUri(audioUriOrUrl.trim())) {
+            val resolvedAudioMime = audioMimeType.ifBlank { "audio/mpeg" }
+            FirebaseStorageHelper.validateMusicAudio(resolvedAudioMime, audioSizeBytes).getOrThrow()
+            val ext = FirebaseStorageHelper.inferAudioExtension(resolvedAudioMime)
+            val targetPath = FirebaseStorageHelper.buildMusicAudioPath(track.id, ext)
+            onProgress(0.1f, "Uploading updated audio…")
+            val uploaded = FirebaseStorageHelper.uploadLocalUri(
+                localUriString = audioUriOrUrl.trim(),
+                storagePath = targetPath,
+                contentType = resolvedAudioMime,
+                onProgress = { pct -> onProgress(pct * 0.75f, "Uploading audio… ${(pct * 100).toInt()}%") },
+            ).getOrThrow()
+            finalAudioUrl = uploaded.downloadUrl
+            audioStoragePath = uploaded.storagePath
+            storageSynced = true
+        }
+
+        var finalCoverUrl = coverUriOrUrl.trim().ifBlank { track.coverUrl }
+        var coverStoragePath = track.coverStoragePath
+        if (FirebaseStorageHelper.isLocalUploadableUri(coverUriOrUrl.trim())) {
+            val resolvedCoverMime = coverMimeType.ifBlank { "image/jpeg" }
+            FirebaseStorageHelper.validateUploadSizeAndMime(resolvedCoverMime, coverSizeBytes).getOrThrow()
+            val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedCoverMime, isVideo = false)
+            val coverPath = FirebaseStorageHelper.buildMusicCoverPath(track.id, ext)
+            onProgress(0.8f, "Uploading updated cover…")
+            val coverRes = FirebaseStorageHelper.uploadLocalUri(
+                localUriString = coverUriOrUrl.trim(),
+                storagePath = coverPath,
+                contentType = resolvedCoverMime,
+            )
+            if (coverRes.isSuccess) {
+                val uploadedCover = coverRes.getOrThrow()
+                finalCoverUrl = uploadedCover.downloadUrl
+                coverStoragePath = uploadedCover.storagePath
+            } else {
+                finalCoverUrl = track.coverUrl
+            }
+        }
+
+        onProgress(null, "Saving updates…")
+        db.collection("MusicTracks").document(track.id).update(
+            mapOf(
+                "title" to cleanTitle,
+                "singer" to cleanSinger,
+                "languageCode" to languageCode.trim().ifBlank { "en-IN" }.take(16),
+                "languageName" to languageName.trim().ifBlank { "English" }.take(40),
+                "category" to category.trim().ifBlank { "General" }.take(40),
+                "durationSec" to validDurationSec,
+                "audioUrl" to finalAudioUrl.take(1000),
+                "audioStoragePath" to audioStoragePath.take(500),
+                "coverUrl" to finalCoverUrl.take(1000),
+                "coverStoragePath" to coverStoragePath.take(500),
+                "licenseNote" to licenseNote.trim().take(300),
+                "copyrightConfirmed" to true,
+                "storageSynced" to storageSynced,
+                "active" to active,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "update_music_track", track.id, "${track.title} (active=${track.active})", "$cleanTitle (active=$active)")
+        onProgress(1f, "Updated")
+    }
+
+    suspend fun deleteMusicTrack(track: MusicTrackRecord): Result<Unit> =
+        runSafe(OperationType.DELETE, "MusicTracks/${track.id}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Only the authorized Owner can remove music tracks." }
+            if (track.audioStoragePath.isNotBlank()) {
+                FirebaseStorageHelper.deleteObject(track.audioStoragePath)
+            }
+            if (track.coverStoragePath.isNotBlank()) {
+                FirebaseStorageHelper.deleteObject(track.coverStoragePath)
+            }
+            db.collection("MusicTracks").document(track.id).delete().await()
+            writeAuditLog(uid, email, "delete_music_track", track.id, "${track.title} — ${track.singer}", "deleted")
+        }
+
+    suspend fun uploadMyAvatar(
+        localUriString: String,
+        mimeType: String,
+        sizeBytes: Long,
+        onProgress: (Float) -> Unit = {},
+    ): Result<AvatarUploadOutcome> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val resolvedMime = mimeType.ifBlank { "image/jpeg" }
+        FirebaseStorageHelper.validateUploadSizeAndMime(resolvedMime, sizeBytes, isAvatar = true)
+            .onFailure { return Result.failure(it) }
+        val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedMime, isVideo = false)
+        val path = FirebaseStorageHelper.buildAvatarPath(uid, ext)
+        val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+            localUriString = localUriString.trim(),
+            storagePath = path,
+            contentType = resolvedMime,
+            onProgress = onProgress,
+        )
+        val uploaded = uploadRes.getOrElse { return Result.failure(it) }
+        return try {
+            db.collection("Profiles").document(uid).update(
+                mapOf(
+                    "avatarUrl" to uploaded.downloadUrl.take(500),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(AvatarUploadOutcome(avatarUrl = uploaded.downloadUrl, storagePath = uploaded.storagePath))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "Profiles/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun moderateVideo(
+        videoId: String,
+        previousStatus: String,
+        newStatus: String,
+        rejectionReason: String = "",
+        creatorUserId: String = "",
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Videos/$videoId") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        val updates = mutableMapOf<String, Any>(
+            "status" to newStatus,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (rejectionReason.isNotBlank()) updates["rejectionReason"] = rejectionReason.trim().take(300)
+        db.collection("Videos").document(videoId).update(updates).await()
+        if (isCurrentUserOwner()) {
+            writeAuditLog(uid, email, "moderate_video", videoId, previousStatus, "$newStatus ${rejectionReason.take(80)}".trim())
+            if (creatorUserId.isNotBlank()) {
+                val title = when (newStatus) {
+                    "approved" -> "Video Approved"
+                    "rejected" -> "Video Rejected"
+                    "removed" -> "Video Removed"
+                    else -> "Video Status Updated"
+                }
+                val msg = buildString {
+                    append("Your video ($videoId) was marked ${newStatus.uppercase()}.")
+                    if (rejectionReason.isNotBlank()) append(" Reason: ${rejectionReason.trim().take(200)}")
+                }
+                runCatching {
+                    db.collection("Notifications").document().set(
+                        mapOf(
+                            "userId" to creatorUserId.take(128),
+                            "title" to title.take(100),
+                            "message" to msg.take(400),
+                            "category" to "moderation",
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+        }
+    }
+
+    suspend fun markNotificationRead(notificationId: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Notifications/$notificationId") {
+            requireUid()
+            db.collection("Notifications").document(notificationId).update("read", true).await()
+        }
+
+    suspend fun deleteNotification(notificationId: String): Result<Unit> =
+        runSafe(OperationType.DELETE, "Notifications/$notificationId") {
+            requireUid()
+            db.collection("Notifications").document(notificationId).delete().await()
+        }
+
+    // --- Social Interactions ---
+
+    suspend fun toggleLike(videoId: String, currentlyLiked: Boolean, updateCounter: Boolean = true): Result<Unit> =
+        runSafe(OperationType.WRITE, "Likes") {
+            val uid = requireUid()
+            val likeId = safeId("${videoId}_$uid")
+            val ref = db.collection("Likes").document(likeId)
+            if (currentlyLiked) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "videoId" to videoId,
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            if (updateCounter && !videoId.startsWith("preview_")) {
+                db.collection("Videos").document(videoId).update(
+                    mapOf(
+                        "likesCount" to FieldValue.increment(if (currentlyLiked) -1L else 1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun toggleSave(videoId: String, currentlySaved: Boolean, updateCounter: Boolean = true): Result<Unit> =
+        runSafe(OperationType.WRITE, "Saves") {
+            val uid = requireUid()
+            val saveId = safeId("${videoId}_$uid")
+            val ref = db.collection("Saves").document(saveId)
+            if (currentlySaved) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "videoId" to videoId,
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            if (updateCounter && !videoId.startsWith("preview_")) {
+                db.collection("Videos").document(videoId).update(
+                    mapOf(
+                        "savesCount" to FieldValue.increment(if (currentlySaved) -1L else 1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun incrementShareCount(videoId: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Videos/$videoId") {
+            requireUid()
+            if (!videoId.startsWith("preview_")) {
+                db.collection("Videos").document(videoId).update(
+                    mapOf(
+                        "sharesCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun toggleFollow(targetUserId: String, targetUsername: String, currentlyFollowing: Boolean): Result<Unit> =
+        runSafe(OperationType.WRITE, "Follows") {
+            val uid = requireUid()
+            require(uid != targetUserId) { "You cannot follow yourself." }
+            val followId = safeId("${uid}_$targetUserId")
+            val ref = db.collection("Follows").document(followId)
+            if (currentlyFollowing) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "followerId" to uid,
+                        "followingId" to targetUserId,
+                        "followingUsername" to targetUsername.take(40),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun toggleBlock(targetUserId: String, currentlyBlocked: Boolean): Result<Unit> =
+        runSafe(OperationType.WRITE, "Blocks") {
+            val uid = requireUid()
+            require(uid != targetUserId) { "You cannot block yourself." }
+            val blockId = safeId("${uid}_$targetUserId")
+            val ref = db.collection("Blocks").document(blockId)
+            if (currentlyBlocked) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "blockedUserId" to targetUserId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun addComment(
+        videoId: String,
+        username: String,
+        displayName: String,
+        body: String,
+        parentCommentId: String = "",
+        updateCounter: Boolean = true,
+    ): Result<String> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val ref = db.collection("Comments").document()
+        return try {
+            val clean = body.trim().take(500)
+            require(clean.isNotEmpty()) { "Comment cannot be empty." }
+            val payload = mapOf(
+                "videoId" to videoId,
+                "userId" to uid,
+                "username" to username.ifBlank { "creator" }.take(40),
+                "displayName" to displayName.ifBlank { username }.take(60),
+                "parentCommentId" to parentCommentId.ifBlank { null },
+                "body" to clean,
+                "likesCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            ).filterValues { it != null } as Map<String, Any>
+            ref.set(payload).await()
+            if (updateCounter && !videoId.startsWith("preview_")) {
+                db.collection("Videos").document(videoId).update(
+                    mapOf(
+                        "commentsCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleCommentLike(commentId: String, currentlyLiked: Boolean): Result<Unit> =
+        runSafe(OperationType.WRITE, "CommentLikes") {
+            val uid = requireUid()
+            val likeId = safeId("${commentId}_$uid")
+            val ref = db.collection("CommentLikes").document(likeId)
+            if (currentlyLiked) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "commentId" to commentId.take(128),
+                        "userId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            if (!commentId.startsWith("temp_")) {
+                db.collection("Comments").document(commentId).update(
+                    mapOf(
+                        "likesCount" to FieldValue.increment(if (currentlyLiked) -1L else 1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
+    suspend fun deleteComment(commentId: String, videoId: String, updateCounter: Boolean = true): Result<Unit> =
+        runSafe(OperationType.DELETE, "Comments/$commentId") {
+            requireUid()
+            db.collection("Comments").document(commentId).delete().await()
+            if (updateCounter && !videoId.startsWith("preview_")) {
+                val videoRef = db.collection("Videos").document(videoId)
+                db.runTransaction { txn ->
+                    val snap = txn.get(videoRef)
+                    if (!snap.exists()) return@runTransaction
+                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
+                    val currentCount = snap.getLong("commentsCount") ?: 0L
+                    val nextCount = safeDecrementedCount(currentCount) ?: return@runTransaction
+                    txn.update(
+                        videoRef,
+                        mapOf(
+                            "commentsCount" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }.await()
+            }
+        }
+
+    suspend fun submitReport(targetType: String, targetId: String, reason: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "Reports") {
+            val uid = requireUid()
+            val clean = reason.trim().take(400)
+            require(clean.length >= 3) { "Please provide a brief reason." }
+            db.collection("Reports").document().set(
+                mapOf(
+                    "userId" to uid,
+                    "targetType" to targetType,
+                    "targetId" to targetId.take(128),
+                    "reason" to clean,
+                    "status" to "open",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun recordSearch(query: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "SearchHistory") {
+            val uid = requireUid()
+            val clean = query.trim().take(120)
+            if (clean.isEmpty()) return@runSafe
+            db.collection("SearchHistory").document().set(
+                mapOf(
+                    "userId" to uid,
+                    "query" to clean,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun submitProblemReport(subject: String, description: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "ProblemReports") {
+            val uid = requireUid()
+            require(subject.trim().length >= 3) { "Subject must be at least 3 characters." }
+            require(description.trim().length >= 5) { "Description must be at least 5 characters." }
+            db.collection("ProblemReports").document().set(
+                mapOf(
+                    "userId" to uid,
+                    "subject" to subject.trim().take(120),
+                    "description" to description.trim().take(1000),
+                    "status" to "open",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    // --- Owner Controls (Requires Verified Owner Account + Audit Log) ---
+
+    suspend fun toggleFeatureFlag(flag: FeatureFlagRecord, newValue: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "FeatureFlags/${flag.key}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required to change feature flags." }
+            val flagId = safeId(flag.key)
+            db.collection("FeatureFlags").document(flagId).set(
+                mapOf(
+                    "key" to flag.key,
+                    "label" to flag.label,
+                    "description" to flag.description,
+                    "enabled" to newValue,
+                    "updatedBy" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(uid, email, "toggle_feature_flag", flag.key, flag.enabled.toString(), newValue.toString())
+        }
+
+    suspend fun updateLanguage(language: LanguageRecord, enabled: Boolean, scheduled: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Languages/${language.code}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required to update languages." }
+            val id = safeId(language.code)
+            db.collection("Languages").document(id).set(
+                mapOf(
+                    "code" to language.code,
+                    "name" to language.name,
+                    "nativeName" to language.nativeName,
+                    "enabled" to enabled,
+                    "scheduled" to scheduled,
+                    "spellCheckAvailable" to language.spellCheckAvailable,
+                    "sortOrder" to language.sortOrder,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(uid, email, "update_language", language.code, "enabled=${language.enabled}", "enabled=$enabled,scheduled=$scheduled")
+        }
+
+    suspend fun createAdCampaign(title: String, headline: String, targetUrl: String, budgetInr: Double): Result<Unit> =
+        runSafe(OperationType.CREATE, "Ads") {
+            val uid = requireUid()
+            require(title.trim().length >= 2) { "Campaign title is required." }
+            require(budgetInr >= 0) { "Budget must be non-negative." }
+            db.collection("Ads").document().set(
+                mapOf(
+                    "advertiserId" to uid,
+                    "title" to title.trim().take(100),
+                    "headline" to headline.trim().take(200),
+                    "targetUrl" to targetUrl.trim().take(500),
+                    "budgetInr" to budgetInr,
+                    "status" to "pending",
+                    "impressions" to 0L,
+                    "clicks" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun reviewAdCampaign(adId: String, previousStatus: String, newStatus: String, reason: String = ""): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Ads/$adId") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required to approve ads." }
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (reason.isNotBlank()) updates["rejectionReason"] = reason.trim().take(300)
+            db.collection("Ads").document(adId).update(updates).await()
+            writeAuditLog(uid, email, "review_ad", adId, previousStatus, newStatus)
+        }
+
+    suspend fun submitMonetizationApplication(username: String, reason: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "MonetizationApplications") {
+            val uid = requireUid()
+            require(reason.trim().length >= 5) { "Please describe your channel briefly." }
+            db.collection("MonetizationApplications").document().set(
+                mapOf(
+                    "userId" to uid,
+                    "username" to username.ifBlank { "creator" }.take(40),
+                    "reason" to reason.trim().take(400),
+                    "status" to "pending",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun saveMaskedPayoutDetails(holderName: String, method: String, maskedReference: String): Result<Unit> =
+        runSafe(OperationType.WRITE, "CreatorPayoutDetails") {
+            val uid = requireUid()
+            db.collection("CreatorPayoutDetails").document(uid).set(
+                mapOf(
+                    "userId" to uid,
+                    "accountHolderName" to holderName.trim().take(80),
+                    "payoutMethod" to method.trim().take(40),
+                    "maskedReference" to maskedReference.trim().take(60),
+                    "verified" to false,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun recordRelease(versionName: String, channel: String, notes: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "AppReleases") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            db.collection("AppReleases").document().set(
+                mapOf(
+                    "versionName" to versionName.trim().take(32),
+                    "channel" to channel.trim().take(32),
+                    "notes" to notes.trim().take(1000),
+                    "status" to "published",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(uid, email, "publish_release", versionName, "-", channel)
+        }
+
+    suspend fun recordAppDownload(platform: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "AppDownloads") {
+            val uid = requireUid()
+            db.collection("AppDownloads").document().set(
+                mapOf(
+                    "userId" to uid,
+                    "platform" to platform.take(32),
+                    "versionName" to "1.0.0",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    // --- Phase 1 Owner-Only System Observers & Mutations ---
+
+    fun observeAllUsers(): Flow<List<UserRecord>> =
+        db.collection("Users").snapshots()
+            .map { it.toObjects(UserRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAllDownloads(): Flow<List<AppDownloadRecord>> =
+        db.collection("AppDownloads").snapshots()
+            .map { it.toObjects(AppDownloadRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAllReports(): Flow<List<ReportRecord>> =
+        db.collection("Reports").snapshots()
+            .map { it.toObjects(ReportRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAdmins(): Flow<List<AdminEntryRecord>> =
+        db.collection("admins").snapshots()
+            .map { it.toObjects(AdminEntryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeOwnerLicense(): Flow<OwnerLicenseRecord?> =
+        db.collection("OwnerLicenses").document("owner_primary").snapshots()
+            .map { it.toObject(OwnerLicenseRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeOwnerControlConfig(): Flow<OwnerControlConfigRecord?> =
+        db.collection("OwnerSettings").document("master").snapshots()
+            .map { it.toObject(OwnerControlConfigRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeOwnerPayments(): Flow<List<OwnerPaymentRecord>> =
+        db.collection("OwnerPayments").snapshots()
+            .map { it.toObjects(OwnerPaymentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    suspend fun saveOwnerLicenseMetadata(
+        licenseRefInput: String,
+        status: String,
+        note: String,
+    ): Result<Unit> = runSafe(OperationType.WRITE, "OwnerLicenses/owner_primary") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to manage Owner license." }
+        val cleanStatus = if (status == "locked") "locked" else "active"
+        val masked = OwnerSystemPolicies.maskLicenseRef(licenseRefInput)
+        db.collection("OwnerLicenses").document("owner_primary").set(
+            mapOf(
+                "ownerUid" to uid,
+                "ownerEmail" to email.ifBlank { SeedCatalog.OWNER_EMAIL }.take(160),
+                "ownerUsername" to SeedCatalog.OWNER_USERNAME,
+                "licenseRefMasked" to masked,
+                "status" to cleanStatus,
+                "note" to note.trim().take(300),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "update_owner_license", "owner_primary", masked, cleanStatus)
+    }
+
+    suspend fun saveOwnerControlConfig(
+        config: OwnerControlConfigRecord,
+        auditAction: String,
+        previousSummary: String,
+        newSummary: String,
+    ): Result<Unit> = runSafe(OperationType.WRITE, "OwnerSettings/master") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to update Owner Settings." }
+        val duration = config.adDurationSec.toInt()
+        require(OwnerSystemPolicies.isValidAdDuration(duration)) { "Invalid ad duration: ${duration}s." }
+        val skipSec = config.adSkipAfterSec.toInt()
+        require(OwnerSystemPolicies.isValidAdSkipAfter(skipSec)) { "Skip delay must be 1, 2, or 3 seconds." }
+        val targetAmt = OwnerSystemPolicies.validatePaymentAmount(config.monetizationTargetAmountInr).getOrThrow()
+        val viewsTarget = OwnerSystemPolicies.validateViewsTarget(config.monetizationViewsTarget).getOrThrow()
+        val monStatus = config.monetizationStatus.takeIf { it in OwnerSystemPolicies.ALLOWED_MONETIZATION_STATUSES }
+            ?: if (config.monetizationEnabled) "on" else "off"
+        val schedStatus = config.adScheduleStatus.takeIf { it in OwnerSystemPolicies.ALLOWED_SCHEDULE_STATUSES } ?: "stopped"
+
+        db.collection("OwnerSettings").document("master").set(
+            mapOf(
+                "monetizationEnabled" to config.monetizationEnabled,
+                "monetizationStatus" to monStatus,
+                "automaticMonetizationEnabled" to config.automaticMonetizationEnabled,
+                "automaticCampaignActivationEnabled" to config.automaticCampaignActivationEnabled,
+                "monetizationTargetAmountInr" to targetAmt,
+                "monetizationViewsTarget" to viewsTarget,
+                "monetizationAutoRuleEnabled" to config.monetizationAutoRuleEnabled,
+                "monetizationStartDate" to config.monetizationStartDate.trim().take(32),
+                "monetizationStartTime" to config.monetizationStartTime.trim().take(16),
+                "monetizationStopDate" to config.monetizationStopDate.trim().take(32),
+                "monetizationStopTime" to config.monetizationStopTime.trim().take(16),
+                "advertisementsEnabled" to config.advertisementsEnabled,
+                "creatorPaymentsEnabled" to config.creatorPaymentsEnabled,
+                "automaticPaymentsEnabled" to config.automaticPaymentsEnabled,
+                "adSchedulingEnabled" to config.adSchedulingEnabled,
+                "adPlaybackEnabled" to config.adPlaybackEnabled,
+                "adDurationSec" to config.adDurationSec,
+                "adSkipEnabled" to config.adSkipEnabled,
+                "adSkipAfterSec" to config.adSkipAfterSec,
+                "adScheduleStatus" to schedStatus,
+                "adScheduleDays" to config.adScheduleDays.coerceAtLeast(0L),
+                "adScheduleMonths" to config.adScheduleMonths.coerceAtLeast(0L),
+                "adScheduleYears" to config.adScheduleYears.coerceAtLeast(0L),
+                "adStartDate" to config.adStartDate.trim().take(32),
+                "adEndDate" to config.adEndDate.trim().take(32),
+                "adStartTime" to config.adStartTime.trim().take(16),
+                "adEndTime" to config.adEndTime.trim().take(16),
+                "adDailyCampaignLimit" to config.adDailyCampaignLimit.coerceAtLeast(0L),
+                "adTotalCampaignLimit" to config.adTotalCampaignLimit.coerceAtLeast(0L),
+                "updatedBy" to uid,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, auditAction, "OwnerSettings/master", previousSummary, newSummary)
+    }
+
+    suspend fun createOwnerPaymentRecord(
+        creatorUid: String,
+        creatorUsername: String,
+        stage: String,
+        amountInr: Double,
+        scheduledFor: String,
+        note: String,
+    ): Result<Unit> = runSafe(OperationType.CREATE, "OwnerPayments") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to manage payments." }
+        val validated = OwnerSystemPolicies.validatePaymentAmount(amountInr).getOrThrow()
+        val cleanStage = stage.lowercase().takeIf { it in OwnerSystemPolicies.ALLOWED_PAYMENT_STAGES } ?: "custom"
+        val cleanUid = creatorUid.trim().take(128)
+        require(cleanUid.isNotEmpty()) { "Creator UID is required." }
+        val initialStatus = if (scheduledFor.isNotBlank()) "scheduled" else "pending"
+        val docRef = db.collection("OwnerPayments").document()
+        docRef.set(
+            mapOf(
+                "creatorUid" to cleanUid,
+                "creatorUsername" to creatorUsername.trim().ifBlank { "creator" }.take(40),
+                "stage" to cleanStage,
+                "amountInr" to validated,
+                "status" to initialStatus,
+                "scheduledFor" to scheduledFor.trim().take(64),
+                "note" to note.trim().take(300),
+                "approvedByUid" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "create_owner_payment", docRef.id, "-", "$cleanStage ₹${validated.toInt()} ($initialStatus)")
+    }
+
+    suspend fun updateOwnerPaymentStatus(
+        payment: OwnerPaymentRecord,
+        newStatus: String,
+        note: String = "",
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "OwnerPayments/${payment.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to approve or reject payments." }
+        require(newStatus in OwnerSystemPolicies.ALLOWED_PAYMENT_STATUSES) { "Invalid payment status." }
+        OwnerSystemPolicies.validatePaymentAmount(payment.amountInr).getOrThrow()
+        val updates = mutableMapOf<String, Any>(
+            "status" to newStatus,
+            "approvedByUid" to if (newStatus == "approved") uid else payment.approvedByUid,
+            "updatedAt" to FieldValue.serverTimestamp(),
+        )
+        if (note.isNotBlank()) updates["note"] = note.trim().take(300)
+        db.collection("OwnerPayments").document(payment.id).update(updates).await()
+        writeAuditLog(uid, email, "update_owner_payment", payment.id, payment.status, "$newStatus ₹${payment.amountInr.toInt()}")
+    }
+
+    suspend fun updateUserAccountStatus(
+        targetUid: String,
+        previousStatus: String,
+        newStatus: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Users/$targetUid") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to manage users." }
+        require(newStatus in setOf("active", "suspended")) { "Invalid status." }
+        require(targetUid != uid) { "Owner cannot suspend the active Owner account." }
+        db.collection("Users").document(targetUid).update(
+            mapOf(
+                "accountStatus" to newStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "update_user_status", targetUid, previousStatus, newStatus)
+    }
+
+    suspend fun updateReportStatus(
+        collectionName: String,
+        reportId: String,
+        previousStatus: String,
+        newStatus: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "$collectionName/$reportId") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required to resolve reports." }
+        require(collectionName in setOf("Reports", "ProblemReports")) { "Unsupported report collection." }
+        db.collection(collectionName).document(reportId).update("status", newStatus).await()
+        writeAuditLog(uid, email, "update_report_status", "$collectionName/$reportId", previousStatus, newStatus)
+    }
+
+    suspend fun deleteVideoAsOwner(videoId: String, captionPreview: String): Result<Unit> =
+        runSafe(OperationType.DELETE, "Videos/$videoId") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Only the authorized Owner can permanently delete a video." }
+            db.collection("Videos").document(videoId).delete().await()
+            writeAuditLog(uid, email, "delete_video_permanent", videoId, captionPreview.take(80), "deleted")
+        }
+
+    suspend fun addAdminEntry(adminUid: String, emailAddr: String, label: String): Result<Unit> =
+        runSafe(OperationType.CREATE, "admins/$adminUid") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Only the Owner can grant admin access." }
+            val cleanUid = safeId(adminUid.trim())
+            require(cleanUid.isNotEmpty() && cleanUid != "item") { "Valid Admin UID is required." }
+            db.collection("admins").document(cleanUid).set(
+                mapOf(
+                    "adminUid" to cleanUid,
+                    "email" to emailAddr.trim().take(160),
+                    "label" to label.trim().ifBlank { "Admin" }.take(60),
+                    "grantedBy" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeAuditLog(uid, email, "grant_admin", cleanUid, "none", emailAddr.trim().take(80))
+        }
+
+    suspend fun removeAdminEntry(adminUid: String): Result<Unit> =
+        runSafe(OperationType.DELETE, "admins/$adminUid") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Only the Owner can revoke admin access." }
+            db.collection("admins").document(adminUid).delete().await()
+            writeAuditLog(uid, email, "revoke_admin", adminUid, "admin", "revoked")
+        }
+
+    suspend fun reviewMonetizationApp(appId: String, previousStatus: String, newStatus: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "MonetizationApplications/$appId") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            require(newStatus in setOf("pending", "approved", "rejected")) { "Invalid status." }
+            db.collection("MonetizationApplications").document(appId).update(
+                mapOf("status" to newStatus, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            writeAuditLog(uid, email, "review_monetization_app", appId, previousStatus, newStatus)
+        }
+
+    suspend fun reviewWithdrawal(withdrawal: WithdrawalRecord, newStatus: String, note: String = ""): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Withdrawals/${withdrawal.id}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            OwnerSystemPolicies.validatePaymentAmount(withdrawal.amountInr).getOrThrow()
+            require(newStatus in setOf("pending", "approved", "rejected", "on_hold")) { "Invalid status." }
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (note.isNotBlank()) updates["note"] = note.trim().take(300)
+            db.collection("Withdrawals").document(withdrawal.id).update(updates).await()
+            writeAuditLog(uid, email, "review_withdrawal", withdrawal.id, withdrawal.status, "$newStatus ₹${withdrawal.amountInr.toInt()}")
+        }
+
+    suspend fun resolveFraudFlag(flagId: String, resolved: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "FraudFlags/$flagId") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            db.collection("FraudFlags").document(flagId).update("resolved", resolved).await()
+            writeAuditLog(uid, email, "resolve_fraud_flag", flagId, (!resolved).toString(), resolved.toString())
+        }
+
+    // --- Owner Master System: Media Upload, Delete Logs, Ad Events & Campaign Controls ---
+
+    fun observeOwnerMedia(): Flow<List<OwnerMediaRecord>> =
+        db.collection("OwnerMedia").snapshots()
+            .map { it.toObjects(OwnerMediaRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeOwnerDeleteLogs(): Flow<List<OwnerDeleteLogRecord>> =
+        db.collection("OwnerDeleteLogs").snapshots()
+            .map { it.toObjects(OwnerDeleteLogRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAdEvents(): Flow<List<AdEventRecord>> =
+        db.collection("AdEvents").snapshots()
+            .map { it.toObjects(AdEventRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    suspend fun uploadOwnerMediaRecord(
+        fileName: String,
+        mediaType: String,
+        mimeType: String,
+        sizeBytes: Long,
+        localUriHint: String,
+        title: String,
+        description: String,
+        active: Boolean = false,
+        onProgress: (Float) -> Unit = {},
+    ): Result<OwnerMediaUploadOutcome> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val email = auth.currentUser?.email.orEmpty()
+        if (!isCurrentUserOwner()) return Result.failure(SecurityException("Owner authorization required."))
+        OwnerSystemPolicies.validateOwnerMediaFile(fileName, mimeType, sizeBytes).onFailure {
+            return Result.failure(it)
+        }
+        val cleanType = mediaType.takeIf { it in OwnerSystemPolicies.ALLOWED_MEDIA_TYPES } ?: "other"
+        val docRef = db.collection("OwnerMedia").document()
+        return try {
+            var remoteUrl = ""
+            var storagePath = ""
+            var storageSynced = false
+            var storageNote = "Metadata & local URI saved only."
+
+            if (FirebaseStorageHelper.isLocalUploadableUri(localUriHint)) {
+                val targetPath = FirebaseStorageHelper.buildOwnerMediaPath(docRef.id, fileName)
+                val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+                    localUriString = localUriHint,
+                    storagePath = targetPath,
+                    contentType = mimeType,
+                    onProgress = onProgress,
+                )
+                if (uploadRes.isSuccess) {
+                    val uploaded = uploadRes.getOrThrow()
+                    remoteUrl = uploaded.downloadUrl
+                    storagePath = uploaded.storagePath
+                    storageSynced = true
+                    storageNote = "Synced to Firebase Storage (/owner_media)."
+                } else {
+                    storageNote = uploadRes.exceptionOrNull()?.message
+                        ?: "Enable Firebase Storage bucket + storage.rules for cross-device hosting."
+                }
+            }
+
+            docRef.set(
+                mapOf(
+                    "fileName" to fileName.trim().take(200),
+                    "mediaType" to cleanType,
+                    "mimeType" to mimeType.trim().take(80),
+                    "sizeBytes" to sizeBytes.coerceAtLeast(0L),
+                    "localUriHint" to localUriHint.trim().take(1000),
+                    "remoteUrl" to remoteUrl.take(1000),
+                    "storagePath" to storagePath.take(500),
+                    "storageSynced" to storageSynced,
+                    "title" to title.trim().ifBlank { fileName.trim() }.take(120),
+                    "description" to description.trim().take(500),
+                    "active" to active,
+                    "deleted" to false,
+                    "deletedAt" to "",
+                    "uploadedByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            onProgress(1f)
+            writeAuditLog(uid, email, "upload_owner_media", docRef.id, cleanType, "${fileName.trim().take(60)} (cloud=$storageSynced)")
+            Result.success(
+                OwnerMediaUploadOutcome(
+                    mediaId = docRef.id,
+                    storageSynced = storageSynced,
+                    storageNote = storageNote,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateOwnerMediaDetails(
+        media: OwnerMediaRecord,
+        title: String,
+        description: String,
+        active: Boolean,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "OwnerMedia/${media.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("OwnerMedia").document(media.id).update(
+            mapOf(
+                "title" to title.trim().take(120),
+                "description" to description.trim().take(500),
+                "active" to active,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "update_owner_media", media.id, "active=${media.active}", "active=$active ${title.take(60)}")
+    }
+
+    suspend fun softDeleteOwnerMedia(
+        media: OwnerMediaRecord,
+        dateLabel: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "OwnerMedia/${media.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("OwnerMedia").document(media.id).update(
+            mapOf(
+                "deleted" to true,
+                "active" to false,
+                "deletedAt" to dateLabel.take(64),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeOwnerDeleteLog(media.mediaType, media.id, media.fileName, uid, email, "soft_deleted", dateLabel)
+        writeAuditLog(uid, email, "soft_delete_owner_media", media.id, media.fileName.take(80), "soft_deleted")
+    }
+
+    suspend fun restoreOwnerMedia(
+        media: OwnerMediaRecord,
+        dateLabel: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "OwnerMedia/${media.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("OwnerMedia").document(media.id).update(
+            mapOf(
+                "deleted" to false,
+                "deletedAt" to "",
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeOwnerDeleteLog(media.mediaType, media.id, media.fileName, uid, email, "restored", dateLabel)
+        writeAuditLog(uid, email, "restore_owner_media", media.id, "soft_deleted", "restored")
+    }
+
+    suspend fun permanentlyDeleteOwnerMedia(
+        media: OwnerMediaRecord,
+        dateLabel: String,
+    ): Result<Unit> = runSafe(OperationType.DELETE, "OwnerMedia/${media.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("OwnerMedia").document(media.id).delete().await()
+        writeOwnerDeleteLog(media.mediaType, media.id, media.fileName, uid, email, "permanently_deleted", dateLabel)
+        writeAuditLog(uid, email, "permanent_delete_owner_media", media.id, media.fileName.take(80), "permanently_deleted")
+    }
+
+    suspend fun updateAdCampaignControl(
+        ad: AdRecord,
+        campaignStatus: String,
+        startDate: String = ad.startDate,
+        endDate: String = ad.endDate,
+        dailyLimit: Long = ad.dailyLimit,
+        totalLimit: Long = ad.totalLimit,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Ads/${ad.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("Ads").document(ad.id).update(
+            mapOf(
+                "campaignStatus" to campaignStatus,
+                "startDate" to startDate.trim().take(32),
+                "endDate" to endDate.trim().take(32),
+                "dailyLimit" to dailyLimit.coerceAtLeast(0L),
+                "totalLimit" to totalLimit.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(uid, email, "update_ad_campaign", ad.id, ad.campaignStatus, "$campaignStatus end=$endDate")
+    }
+
+    suspend fun bulkPauseAds(ads: List<AdRecord>): Result<Unit> = runSafe(OperationType.UPDATE, "Ads/bulk_pause") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        ads.forEach { ad ->
+            db.collection("Ads").document(ad.id).update(
+                mapOf("campaignStatus" to "paused", "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+        }
+        writeAuditLog(uid, email, "bulk_pause_ads", "${ads.size} campaigns", "mixed", "paused")
+    }
+
+    suspend fun bulkDeleteAds(ads: List<AdRecord>, dateLabel: String): Result<Unit> = runSafe(OperationType.UPDATE, "Ads/bulk_delete") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        ads.forEach { ad ->
+            db.collection("Ads").document(ad.id).update(
+                mapOf(
+                    "deleted" to true,
+                    "campaignStatus" to "stopped",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            writeOwnerDeleteLog("ad_campaign", ad.id, ad.title, uid, email, "soft_deleted", dateLabel)
+        }
+        writeAuditLog(uid, email, "bulk_delete_ads", "${ads.size} campaigns", "active", "soft_deleted")
+    }
+
+    suspend fun restoreAdCampaign(ad: AdRecord, dateLabel: String): Result<Unit> = runSafe(OperationType.UPDATE, "Ads/${ad.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Owner authorization required." }
+        db.collection("Ads").document(ad.id).update(
+            mapOf("deleted" to false, "campaignStatus" to "paused", "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+        writeOwnerDeleteLog("ad_campaign", ad.id, ad.title, uid, email, "restored", dateLabel)
+        writeAuditLog(uid, email, "restore_ad_campaign", ad.id, "soft_deleted", "restored_paused")
+    }
+
+    private suspend fun writeOwnerDeleteLog(
+        targetType: String,
+        targetId: String,
+        fileName: String,
+        actorUid: String,
+        actorEmail: String,
+        actionLabel: String,
+        dateLabel: String,
+    ) {
+        val cleanType = targetType.takeIf { it in setOf("media", "ad_campaign", "promo_video", "image", "banner", "other") } ?: "media"
+        db.collection("OwnerDeleteLogs").document().set(
+            mapOf(
+                "targetType" to cleanType,
+                "targetId" to targetId.take(128),
+                "fileName" to fileName.trim().take(200),
+                "actorUid" to actorUid.take(128),
+                "actorEmail" to actorEmail.ifBlank { SeedCatalog.OWNER_EMAIL }.take(160),
+                "actionLabel" to actionLabel,
+                "dateLabel" to dateLabel.take(64),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+
+    private suspend fun writeAuditLog(
+        actorUid: String,
+        actorEmail: String,
+        action: String,
+        target: String,
+        previousValue: String,
+        newValue: String,
+    ) {
+        db.collection("ControlAuditLog").document().set(
+            mapOf(
+                "actorUid" to actorUid.take(128),
+                "actorEmail" to actorEmail.ifBlank { SeedCatalog.OWNER_EMAIL }.take(160),
+                "action" to action.take(100),
+                "target" to target.take(128),
+                "previousValue" to previousValue.take(300),
+                "newValue" to newValue.take(300),
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+    }
+
+    private suspend inline fun runSafe(
+        op: OperationType,
+        path: String,
+        block: () -> Unit,
+    ): Result<Unit> = try {
+        block()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, op, path)
+        Result.failure(e)
+    }
+}
+
+fun <T> Flow<T>.unwrapFirestoreUiState(fallbackMessage: String): Flow<UiState<T>> =
+    map<T, UiState<T>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error(friendlyErrorMessage(firestoreError ?: error, fallbackMessage)))
+        }

@@ -1,0 +1,183 @@
+package com.example.ui.util
+
+import com.example.data.CommentRecord
+import com.example.data.FollowRecord
+import com.example.data.ProfileRecord
+import com.example.data.VideoRecord
+
+data class CreatorStats(
+    val followersCount: Long = 0L,
+    val followingCount: Long = 0L,
+    val videosCount: Long = 0L,
+    val totalLikes: Long = 0L,
+    val totalViews: Long = 0L,
+)
+
+data class ThreadedComment(
+    val comment: CommentRecord,
+    val replies: List<CommentRecord> = emptyList(),
+)
+
+data class PaginatedFeedSlice(
+    val items: List<VideoRecord>,
+    val hasMore: Boolean,
+    val totalUnique: Int,
+)
+
+data class ShareTarget(
+    val id: String,
+    val label: String,
+    val packageName: String,
+    val isHighlighted: Boolean = false,
+)
+
+data class ConnectionItem(
+    val userId: String,
+    val username: String,
+    val displayName: String,
+    val avatarUrl: String,
+    val verified: Boolean,
+)
+
+object FeedAndSocialHelpers {
+    const val DEFAULT_FEED_PAGE_SIZE = 10
+
+    val shareTargets: List<ShareTarget> = listOf(
+        ShareTarget(id = "whatsapp", label = "WhatsApp", packageName = "com.whatsapp", isHighlighted = true),
+        ShareTarget(id = "facebook", label = "Facebook", packageName = "com.facebook.katana"),
+        ShareTarget(id = "instagram", label = "Instagram", packageName = "com.instagram.android"),
+        ShareTarget(id = "telegram", label = "Telegram", packageName = "org.telegram.messenger"),
+    )
+
+    fun buildShareMessage(creatorUsername: String, videoId: String): String {
+        val shareUrl = MediaDownloader.buildShareUrl(videoId)
+        val cleanHandle = creatorUsername.trim().ifBlank { "creator" }
+        return "Watch @$cleanHandle on INDIA TIKTOK: $shareUrl"
+    }
+
+    /**
+     * Computes real creator statistics strictly from existing database records.
+     * Never invents fake counts.
+     */
+    fun computeCreatorStats(
+        videos: List<VideoRecord>,
+        creatorUid: String,
+        creatorUsername: String,
+        followersCount: Long,
+        followingCount: Long,
+    ): CreatorStats {
+        val matchingVideos = videos
+            .filter { video ->
+                val matchesUid = creatorUid.isNotBlank() && video.userId == creatorUid
+                val matchesHandle = creatorUsername.isNotBlank() && video.creatorUsername.equals(creatorUsername, ignoreCase = true)
+                matchesUid || matchesHandle
+            }
+            .distinctBy { it.id }
+
+        return CreatorStats(
+            followersCount = followersCount.coerceAtLeast(0L),
+            followingCount = followingCount.coerceAtLeast(0L),
+            videosCount = matchingVideos.size.toLong(),
+            totalLikes = matchingVideos.sumOf { it.likesCount.coerceAtLeast(0L) },
+            totalViews = matchingVideos.sumOf { it.viewsCount.coerceAtLeast(0L) },
+        )
+    }
+
+    /**
+     * Resolves connection entries (followers or following) from real /Follows records joined
+     * against known /Profiles records without fabricating users.
+     */
+    fun resolveConnections(
+        follows: List<FollowRecord>,
+        profiles: List<ProfileRecord>,
+        isFollowersList: Boolean,
+    ): List<ConnectionItem> {
+        val profileByUid = profiles.associateBy { it.userId }
+        val seenIds = mutableSetOf<String>()
+        return follows.mapNotNull { record ->
+            val targetUid = if (isFollowersList) record.followerId else record.followingId
+            if (targetUid.isBlank() || !seenIds.add(targetUid)) return@mapNotNull null
+            val profile = profileByUid[targetUid]
+            val fallbackHandle = if (!isFollowersList && record.followingUsername.isNotBlank()) {
+                record.followingUsername
+            } else {
+                targetUid.take(12)
+            }
+            val handle = profile?.username?.takeIf { it.isNotBlank() } ?: fallbackHandle
+            ConnectionItem(
+                userId = targetUid,
+                username = handle,
+                displayName = profile?.displayName?.takeIf { it.isNotBlank() } ?: handle,
+                avatarUrl = profile?.avatarUrl.orEmpty(),
+                verified = profile?.verified == true,
+            )
+        }
+    }
+
+    /**
+     * Groups replies cleanly beneath their parent comment ID, keeping chronological order
+     * and preserving orphaned replies safely so no comment is ever hidden.
+     */
+    fun groupThreadedComments(comments: List<CommentRecord>): List<ThreadedComment> {
+        if (comments.isEmpty()) return emptyList()
+        val sortKey: (CommentRecord) -> Pair<Long, String> = { c ->
+            (c.createdAt?.seconds ?: Long.MAX_VALUE) to c.id
+        }
+        val unique = comments.distinctBy { it.id.ifBlank { "${it.userId}_${it.body}_${it.createdAt?.seconds}" } }
+        val topLevelIds = unique.filter { it.parentCommentId.isBlank() && it.id.isNotBlank() }.map { it.id }.toSet()
+
+        val roots = unique
+            .filter { it.parentCommentId.isBlank() || it.parentCommentId !in topLevelIds }
+            .sortedWith(compareBy({ sortKey(it).first }, { sortKey(it).second }))
+
+        val repliesByParent = unique
+            .filter { it.parentCommentId.isNotBlank() && it.parentCommentId in topLevelIds }
+            .groupBy { it.parentCommentId }
+            .mapValues { (_, list) -> list.sortedWith(compareBy({ sortKey(it).first }, { sortKey(it).second })) }
+
+        return roots.map { root ->
+            ThreadedComment(
+                comment = root,
+                replies = repliesByParent[root.id].orEmpty(),
+            )
+        }
+    }
+
+    fun deduplicateVideos(videos: List<VideoRecord>): List<VideoRecord> {
+        val seen = mutableSetOf<String>()
+        return videos.filter { video ->
+            video.id.isNotBlank() && seen.add(video.id)
+        }
+    }
+
+    fun deduplicateAndPaginateVideos(
+        videos: List<VideoRecord>,
+        pageSize: Int = DEFAULT_FEED_PAGE_SIZE,
+        pageCount: Int = 1,
+    ): PaginatedFeedSlice {
+        val safePageSize = pageSize.coerceAtLeast(1)
+        val safePageCount = pageCount.coerceAtLeast(1)
+        val unique = deduplicateVideos(videos)
+        val limit = (safePageSize * safePageCount).coerceAtMost(unique.size)
+        return PaginatedFeedSlice(
+            items = unique.subList(0, limit),
+            hasMore = limit < unique.size,
+            totalUnique = unique.size,
+        )
+    }
+
+    fun nextAutoScrollIndex(
+        autoScrollEnabled: Boolean,
+        currentIndex: Int,
+        totalCount: Int,
+    ): Int? {
+        if (!autoScrollEnabled || totalCount <= 1) return null
+        val next = currentIndex + 1
+        return if (next in 0 until totalCount) next else null
+    }
+
+    fun computePlaybackProgress(positionMs: Long, durationMs: Long): Float {
+        if (durationMs <= 0L) return 0f
+        return (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+}

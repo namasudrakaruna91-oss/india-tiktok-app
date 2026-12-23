@@ -1,0 +1,150 @@
+name: Build INDIA TIKTOK Debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-debug-apk:
+    name: Assemble Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+          log-accepted-android-sdk-licenses: false
+
+      - name: Accept Android SDK licenses and install SDK for compileSdk 37.0
+        shell: bash
+        run: |
+          set +o pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          echo "Using ANDROID_SDK_ROOT=${SDK_ROOT:-unset}"
+
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ] && [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found after Setup Android SDK."
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER ($("$SDKMANAGER" --version 2>/dev/null || echo unknown))"
+
+          echo "Accepting Android SDK licenses..."
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          echo "Checking available SDK 37 packages..."
+          CHANNEL_ARGS=""
+          AVAILABLE_PKGS="$("$SDKMANAGER" --list 2>/dev/null || true)"
+
+          detect_packages() {
+            local list="$1"
+            PLATFORM_PKG=""
+            if printf '%s\n' "$list" | grep -Eq '^[[:space:]]*platforms;android-37\.0[[:space:]]*\|'; then
+              PLATFORM_PKG="platforms;android-37.0"
+            elif printf '%s\n' "$list" | grep -Eq '^[[:space:]]*platforms;android-37[[:space:]]*\|'; then
+              PLATFORM_PKG="platforms;android-37"
+            else
+              PLATFORM_PKG="$(printf '%s\n' "$list" | grep -Eo 'platforms;android-37[^[:space:]|]*' | grep -viE 'beta|alpha|rc' | sort -V | head -n 1 || true)"
+            fi
+
+            BUILD_TOOLS_PKG=""
+            if printf '%s\n' "$list" | grep -Eq '^[[:space:]]*build-tools;37\.0\.0[[:space:]]*\|'; then
+              BUILD_TOOLS_PKG="build-tools;37.0.0"
+            else
+              BUILD_TOOLS_PKG="$(printf '%s\n' "$list" | grep -Eo 'build-tools;37\.[^[:space:]|]*' | grep -viE 'beta|alpha|rc' | sort -V | head -n 1 || true)"
+            fi
+          }
+
+          detect_packages "$AVAILABLE_PKGS"
+
+          if [ -z "$PLATFORM_PKG" ] || [ -z "$BUILD_TOOLS_PKG" ]; then
+            echo "Stable SDK 37 package missing, checking channel 1..."
+            AVAILABLE_PKGS="$("$SDKMANAGER" --list --channel=1 2>/dev/null || true)"
+            CHANNEL_ARGS="--channel=1"
+            detect_packages "$AVAILABLE_PKGS"
+          fi
+
+          if [ -z "$PLATFORM_PKG" ] || [ -z "$BUILD_TOOLS_PKG" ]; then
+            echo "ERROR: Required SDK 37 packages not found for compileSdk release(37) minorApiLevel=0."
+            echo "Available Android 3x packages:"
+            printf '%s\n' "$AVAILABLE_PKGS" | grep -E 'platforms;android-3|build-tools;3' | head -n 40 || true
+            exit 1
+          fi
+
+          echo "Installing: platform-tools $BUILD_TOOLS_PKG $PLATFORM_PKG ${CHANNEL_ARGS}"
+          if [ -n "$CHANNEL_ARGS" ]; then
+            "$SDKMANAGER" "$CHANNEL_ARGS" "platform-tools" "$BUILD_TOOLS_PKG" "$PLATFORM_PKG"
+          else
+            "$SDKMANAGER" "platform-tools" "$BUILD_TOOLS_PKG" "$PLATFORM_PKG"
+          fi
+
+          "$SDKMANAGER" --list_installed | grep -E 'platform-tools|build-tools;37|platforms;android-37' || true
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify Firebase config and restore debug.keystore
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: app/google-services.json not found in repository."
+            exit 1
+          fi
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 --decode debug.keystore.base64 > debug.keystore
+            else
+              echo "ERROR: debug.keystore.base64 not found."
+              exit 1
+            fi
+          fi
+          keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
+          ls -lh debug.keystore
+
+      - name: Ensure gradlew is executable
+        run: chmod +x gradlew
+
+      - name: Build Debug APK
+        env:
+          GRADLE_OPTS: -Dorg.gradle.daemon=false
+        run: ./gradlew :app:assembleDebug
+
+      - name: Verify APK signature, size and SHA-256 checksum
+        run: |
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose app/build/outputs/apk/debug/app-debug.apk
+          fi
+
+      - name: Upload app-debug.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: india-tiktok-app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,296 @@
+package com.example.data
+
+import android.net.Uri
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.storage.StorageException
+import com.google.firebase.storage.StorageMetadata
+import com.google.firebase.storage.storage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.tasks.await
+
+data class StorageUploadResult(
+    val storagePath: String,
+    val downloadUrl: String,
+)
+
+data class VideoUploadOutcome(
+    val videoId: String,
+    val storageSynced: Boolean,
+    val storageNote: String,
+)
+
+data class OwnerMediaUploadOutcome(
+    val mediaId: String,
+    val storageSynced: Boolean,
+    val storageNote: String,
+)
+
+data class AvatarUploadOutcome(
+    val avatarUrl: String,
+    val storagePath: String,
+)
+
+/**
+ * Firebase Storage path builder, validator, and upload helper for free-to-use cross-device
+ * video, photo, and avatar sync. Fails cleanly with honest diagnostics when the bucket is
+ * inactive or free-tier usage limits are reached — never fakes SYNCED/UPLOADED and never
+ * enables paid billing or charges users.
+ */
+object FirebaseStorageHelper {
+    private const val TAG = "IndiaTikTokStorage"
+    const val MAX_VIDEO_BYTES: Long = 100L * 1024L * 1024L // 100 MB
+    const val MAX_VIDEO_DURATION_SEC: Long = 60L           // 60 seconds max per video upload
+    const val MAX_AUDIO_BYTES: Long = 20L * 1024L * 1024L  // 20 MB
+    const val MAX_IMAGE_BYTES: Long = 10L * 1024L * 1024L  // 10 MB
+    const val MAX_AVATAR_BYTES: Long = 5L * 1024L * 1024L  // 5 MB
+    const val FREE_TIER_NOTICE: String =
+        "100% free to upload — no fees, subscriptions, or paid plans. " +
+            "Firebase Storage has real usage & bandwidth limits (not unlimited); no automatic charges occur."
+
+    fun sanitizeSegment(raw: String, fallback: String = "media"): String =
+        raw.trim()
+            .replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+            .replace(Regex("\\.{2,}"), "_")
+            .take(120)
+            .ifBlank { fallback }
+
+    fun buildUserVideoPath(uid: String, fileId: String, extension: String = "mp4"): String {
+        val safeUid = sanitizeSegment(uid, "unknown")
+        val safeFile = sanitizeSegment(fileId, "video")
+        val safeExt = sanitizeSegment(extension.lowercase().trimStart('.'), "mp4").take(10)
+        return "videos/$safeUid/${safeFile}.$safeExt"
+    }
+
+    fun buildUserImagePath(uid: String, fileId: String, extension: String = "jpg"): String {
+        val safeUid = sanitizeSegment(uid, "unknown")
+        val safeFile = sanitizeSegment(fileId, "image")
+        val safeExt = sanitizeSegment(extension.lowercase().trimStart('.'), "jpg").take(10)
+        return "images/$safeUid/${safeFile}.$safeExt"
+    }
+
+    fun buildAvatarPath(uid: String, extension: String = "jpg"): String {
+        val safeUid = sanitizeSegment(uid, "unknown")
+        val safeExt = sanitizeSegment(extension.lowercase().trimStart('.'), "jpg").take(10)
+        return "avatars/$safeUid/avatar.$safeExt"
+    }
+
+    fun buildOwnerMediaPath(mediaId: String, fileName: String): String {
+        val safeId = sanitizeSegment(mediaId, "media")
+        val safeName = sanitizeSegment(fileName, "asset.bin")
+        return "owner_media/${safeId}_$safeName"
+    }
+
+    fun buildMusicAudioPath(trackId: String, extension: String = "mp3"): String {
+        val safeId = sanitizeSegment(trackId, "track")
+        val safeExt = sanitizeSegment(extension.lowercase().trimStart('.'), "mp3").take(10)
+        return "music_audio/${safeId}.$safeExt"
+    }
+
+    fun buildMusicCoverPath(trackId: String, extension: String = "jpg"): String {
+        val safeId = sanitizeSegment(trackId, "track")
+        val safeExt = sanitizeSegment(extension.lowercase().trimStart('.'), "jpg").take(10)
+        return "music_covers/${safeId}.$safeExt"
+    }
+
+    fun inferAudioExtension(mimeType: String, fileName: String = ""): String {
+        val resolved = com.example.ui.util.MediaPickerHelper.resolveEffectiveMime(mimeType, fileName)
+        return when (resolved) {
+            "audio/mpeg", "audio/mp3", "audio/x-mpeg", "audio/mpeg3" -> "mp3"
+            "audio/mp4", "audio/m4a", "audio/x-m4a" -> "m4a"
+            "audio/aac", "audio/aacp" -> "aac"
+            "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+            "audio/ogg", "audio/opus" -> "ogg"
+            "audio/flac", "audio/x-flac" -> "flac"
+            else -> com.example.ui.util.MediaPickerHelper.extractExtension(fileName)
+                .takeIf { it in com.example.ui.util.MediaPickerHelper.AUDIO_EXTENSIONS }
+                ?: "mp3"
+        }
+    }
+
+    fun validateMusicAudio(
+        mimeType: String,
+        sizeBytes: Long,
+        fileName: String = "",
+    ): Result<Unit> {
+        val effective = com.example.ui.util.MediaPickerHelper.resolveEffectiveMime(mimeType, fileName)
+        val ext = com.example.ui.util.MediaPickerHelper.extractExtension(fileName)
+        val isSupported = effective.startsWith("audio/") || ext in com.example.ui.util.MediaPickerHelper.AUDIO_EXTENSIONS
+        if (!isSupported) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Unsupported audio format: ${mimeType.ifBlank { fileName.ifBlank { "unknown" } }}. Pick an MP3, M4A, AAC, WAV, OGG, OPUS, or FLAC file."
+                )
+            )
+        }
+        if (sizeBytes < 0L) {
+            return Result.failure(IllegalArgumentException("Invalid audio file size."))
+        }
+        if (sizeBytes > MAX_AUDIO_BYTES) {
+            val mb = MAX_AUDIO_BYTES / (1024L * 1024L)
+            return Result.failure(IllegalArgumentException("Audio file exceeds ${mb} MB limit."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun isLocalUploadableUri(uriString: String): Boolean {
+        val lower = uriString.trim().lowercase()
+        return lower.startsWith("content://") || lower.startsWith("file://")
+    }
+
+    fun isRemoteHttpsUrl(uriString: String): Boolean {
+        val lower = uriString.trim().lowercase()
+        return lower.startsWith("https://")
+    }
+
+    fun inferExtensionFromMime(mimeType: String, isVideo: Boolean, fileName: String = ""): String {
+        val effective = com.example.ui.util.MediaPickerHelper.resolveEffectiveMime(mimeType, fileName)
+        return when (effective) {
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/quicktime", "video/mov" -> "mov"
+            "video/3gpp" -> "3gp"
+            "video/x-matroska" -> "mkv"
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/heic" -> "heic"
+            "image/heif" -> "heif"
+            else -> com.example.ui.util.MediaPickerHelper.extractExtension(fileName)
+                .takeIf {
+                    if (isVideo) it in com.example.ui.util.MediaPickerHelper.VIDEO_EXTENSIONS
+                    else it in com.example.ui.util.MediaPickerHelper.PHOTO_EXTENSIONS
+                } ?: if (isVideo) "mp4" else "jpg"
+        }
+    }
+
+    fun validateUploadSizeAndMime(
+        mimeType: String,
+        sizeBytes: Long,
+        isAvatar: Boolean = false,
+        fileName: String = "",
+    ): Result<Unit> {
+        val effective = com.example.ui.util.MediaPickerHelper.resolveEffectiveMime(mimeType, fileName)
+        val ext = com.example.ui.util.MediaPickerHelper.extractExtension(fileName)
+        val isVideo = effective.startsWith("video/") || ext in com.example.ui.util.MediaPickerHelper.VIDEO_EXTENSIONS
+        val isImage = effective.startsWith("image/") || ext in com.example.ui.util.MediaPickerHelper.PHOTO_EXTENSIONS
+        if (!isVideo && !isImage) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Unsupported media format: ${mimeType.ifBlank { fileName.ifBlank { "unknown" } }}. Pick a photo (JPG/PNG/WEBP/GIF/HEIC) or video (MP4/MOV/WEBM/3GP/MKV)."
+                )
+            )
+        }
+        if (isAvatar && !isImage) {
+            return Result.failure(IllegalArgumentException("Profile photo must be an image (JPG, PNG, WEBP, or HEIC)."))
+        }
+        if (sizeBytes < 0L) {
+            return Result.failure(IllegalArgumentException("Invalid file size."))
+        }
+        val max = when {
+            isAvatar -> MAX_AVATAR_BYTES
+            isImage -> MAX_IMAGE_BYTES
+            else -> MAX_VIDEO_BYTES
+        }
+        if (sizeBytes > max) {
+            val mb = max / (1024L * 1024L)
+            return Result.failure(IllegalArgumentException("File exceeds ${mb} MB limit."))
+        }
+        return Result.success(Unit)
+    }
+
+    fun validateVideoDuration(durationSec: Long): Result<Unit> {
+        if (durationSec < 0L) {
+            return Result.failure(IllegalArgumentException("Invalid video duration."))
+        }
+        if (durationSec > MAX_VIDEO_DURATION_SEC) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Video is too long (${durationSec}s). Maximum allowed video length is $MAX_VIDEO_DURATION_SEC seconds."
+                )
+            )
+        }
+        return Result.success(Unit)
+    }
+
+    fun isQuotaOrBandwidthError(message: String): Boolean {
+        val lower = message.lowercase()
+        return lower.contains("quota") ||
+            lower.contains("bandwidth") ||
+            lower.contains("limit exceeded") ||
+            lower.contains("resource exhausted") ||
+            lower.contains("429") ||
+            lower.contains("402")
+    }
+
+    fun mapStorageError(error: Throwable): String {
+        val storageEx = error as? StorageException
+        val rawMsg = error.localizedMessage.orEmpty()
+        return when (storageEx?.errorCode) {
+            StorageException.ERROR_BUCKET_NOT_FOUND,
+            StorageException.ERROR_PROJECT_NOT_FOUND,
+            -> "Firebase Storage bucket is not enabled yet in Firebase Console. No charges were incurred."
+            StorageException.ERROR_NOT_AUTHORIZED ->
+                "Permission denied by Firebase Storage rules. You can only modify or delete your own files."
+            StorageException.ERROR_NOT_AUTHENTICATED ->
+                "Sign in with Google before uploading media to Firebase Storage."
+            StorageException.ERROR_QUOTA_EXCEEDED ->
+                "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
+            StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
+                "Network timeout uploading to Firebase Storage. Please check your connection and retry."
+            StorageException.ERROR_OBJECT_NOT_FOUND ->
+                "Media file could not be found in Firebase Storage."
+            else -> when {
+                isQuotaOrBandwidthError(rawMsg) ->
+                    "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
+                rawMsg.isNotBlank() -> rawMsg
+                else -> "Firebase Storage upload unavailable (verify bucket & storage.rules in Console)."
+            }
+        }
+    }
+
+    suspend fun uploadLocalUri(
+        localUriString: String,
+        storagePath: String,
+        contentType: String,
+        onProgress: (Float) -> Unit = {},
+    ): Result<StorageUploadResult> {
+        return try {
+            val uri = Uri.parse(localUriString)
+            val storageRef = Firebase.storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(contentType.ifBlank { "application/octet-stream" })
+                .build()
+            val task = storageRef.putFile(uri, metadata)
+            task.addOnProgressListener { snap ->
+                if (snap.totalByteCount > 0L) {
+                    val fraction = (snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()).coerceIn(0f, 1f)
+                    onProgress(fraction)
+                }
+            }
+            task.await()
+            val downloadUrl = storageRef.downloadUrl.await().toString()
+            onProgress(1f)
+            Result.success(StorageUploadResult(storagePath = storagePath, downloadUrl = downloadUrl))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Storage upload failed for $storagePath: ${e.message}")
+            Result.failure(IllegalStateException(mapStorageError(e), e))
+        }
+    }
+
+    suspend fun deleteObject(storagePath: String): Result<Unit> {
+        if (storagePath.isBlank()) return Result.success(Unit)
+        return try {
+            Firebase.storage.reference.child(storagePath).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Storage delete skipped for $storagePath: ${e.message}")
+            Result.failure(IllegalStateException(mapStorageError(e), e))
+        }
+    }
+}
