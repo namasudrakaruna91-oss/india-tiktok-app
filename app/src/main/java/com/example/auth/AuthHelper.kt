@@ -69,9 +69,15 @@ private fun sanitizeErrorDetail(raw: String): String = raw
     .take(240)
 
 internal fun formatAuthErrorMessage(error: Throwable): String {
-    val rawMessage = sanitizeErrorDetail(error.message.orEmpty())
+    val primaryMsg = error.message?.takeIf { it.isNotBlank() }
+        ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+        ?: error.cause?.message?.takeIf { it.isNotBlank() }
+        ?: ""
+    val rawMessage = sanitizeErrorDetail(primaryMsg)
     val errorType = error.javaClass.simpleName.ifBlank { "Exception" }
-    val detailSuffix = if (rawMessage.isNotBlank()) " [$errorType: $rawMessage]" else " [$errorType]"
+    val causeType = error.cause?.javaClass?.simpleName?.takeIf { it.isNotBlank() && it != errorType }
+    val tag = if (causeType != null) "$errorType/$causeType" else errorType
+    val detailSuffix = if (rawMessage.isNotBlank()) " [$tag: $rawMessage]" else " [$tag]"
     val lower = rawMessage.lowercase()
     return when {
         error is TimeoutCancellationException ->
@@ -112,11 +118,11 @@ internal fun formatAuthErrorMessage(error: Throwable): String {
             ) ->
             "Google Sign-In authorization failed for this APK certificate. Confirm SHA-1/SHA-256 and Web Client ID in Firebase Console.$detailSuffix"
         error is GetCredentialException ->
-            rawMessage.takeIf { it.isNotBlank() }?.let { "Google Sign-In failed: $it [$errorType]" }
-                ?: "Google Sign-In failed. Please try again. [$errorType]"
+            rawMessage.takeIf { it.isNotBlank() }?.let { "Google Sign-In failed: $it [$tag]" }
+                ?: "Google Sign-In failed. Please try again. [$tag]"
         else ->
-            error.localizedMessage?.let(::sanitizeErrorDetail)?.takeIf { it.isNotBlank() }?.let { "$it [$errorType]" }
-                ?: "Sign in failed. Please try again. [$errorType]"
+            rawMessage.takeIf { it.isNotBlank() }?.let { "$it [$tag]" }
+                ?: "Sign in failed. Please try again. [$tag]"
     }
 }
 
@@ -240,6 +246,7 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {},
     onStageChanged: (String) -> Unit = {},
     onAuthCancelledMessage: ((String) -> Unit)? = null,
+    onAuthSuccessUser: ((FirebaseUser) -> Unit)? = null,
 ) {
     // Prevent a lingering silent auto-sign-in call from colliding with interactive Credential Manager UI.
     cancelPendingAutoSignIn()
@@ -264,6 +271,7 @@ fun onGoogleSignInClicked(
         .build()
     scope.launch {
         var settled = false
+        var authenticatedUser: FirebaseUser? = null
         try {
             val result = executeGoogleSignIn(
                 fetchCredential = { credentialManager.getCredential(activity, request).credential },
@@ -273,13 +281,21 @@ fun onGoogleSignInClicked(
                         .signInWithCredential(GoogleAuthProvider.getCredential(token, null))
                         .await()
                     val user: FirebaseUser? = authResult.user ?: Firebase.auth.currentUser
+                    authenticatedUser = user
                     user != null
                 },
                 onStageChanged = onStageChanged,
             )
             settled = true
             when (result) {
-                is AuthFlowResult.Success -> onAuthSuccess()
+                is AuthFlowResult.Success -> {
+                    val user = authenticatedUser ?: Firebase.auth.currentUser
+                    if (user != null && onAuthSuccessUser != null) {
+                        onAuthSuccessUser(user)
+                    } else {
+                        onAuthSuccess()
+                    }
+                }
                 is AuthFlowResult.Cancelled -> {
                     Log.w("Auth", "Google Sign-In flow cancelled: ${result.message}")
                     if (onAuthCancelledMessage != null) {

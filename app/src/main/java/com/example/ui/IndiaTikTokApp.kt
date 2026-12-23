@@ -125,7 +125,18 @@ fun IndiaTikTokApp(
     var showSplash by remember { mutableStateOf(pendingVideoId.isNullOrBlank()) }
 
     DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            val signedInUser = auth.currentUser
+            currentUser = signedInUser
+            if (signedInUser != null) {
+                val isOwner = signedInUser.email.equals(SeedCatalog.OWNER_EMAIL, ignoreCase = true) &&
+                    signedInUser.isEmailVerified
+                if (!isOwner) {
+                    ownerLoginMode = false
+                    pendingOwnerRedirect = false
+                }
+            }
+        }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
@@ -153,7 +164,27 @@ fun IndiaTikTokApp(
             ownerMode = ownerLoginMode,
             pendingVideoId = pendingVideoId,
             onToggleOwnerMode = { ownerLoginMode = it },
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+            onAuthSuccess = {
+                val signedIn = Firebase.auth.currentUser
+                if (signedIn != null) {
+                    val isOwner = signedIn.email.equals(SeedCatalog.OWNER_EMAIL, ignoreCase = true) &&
+                        signedIn.isEmailVerified
+                    if (!isOwner) {
+                        ownerLoginMode = false
+                        pendingOwnerRedirect = false
+                    }
+                    currentUser = signedIn
+                }
+            },
+            onAuthSuccessUser = { signedIn ->
+                val isOwner = signedIn.email.equals(SeedCatalog.OWNER_EMAIL, ignoreCase = true) &&
+                    signedIn.isEmailVerified
+                if (!isOwner) {
+                    ownerLoginMode = false
+                    pendingOwnerRedirect = false
+                }
+                currentUser = signedIn
+            },
         )
     } else {
         val uid = user.uid
@@ -194,8 +225,8 @@ fun IndiaTikTokApp(
                         pendingOwnerRedirect = true
                         currentUser = fresh
                     } else {
+                        ownerLoginMode = false
                         pendingOwnerRedirect = false
-                        vm.showFeedbackMessage("Access denied: this account is not the authorized Owner.")
                     }
                     freshIsOwner
                 },
@@ -455,7 +486,7 @@ private fun AuthenticatedShell(
                                         val isOwnerNow = onOwnerLoginAttempt()
                                         if (isOwnerNow && vm.isVerifiedOwner) {
                                             navigate(AppRoute.OWNER)
-                                        } else if (!isOwnerNow) {
+                                        } else {
                                             navigate(AppRoute.HOME)
                                         }
                                     },

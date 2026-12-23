@@ -64,6 +64,7 @@ import com.example.ui.theme.NoirSurfaceElevated
 import com.example.ui.theme.NoirTextMuted
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
+import com.google.firebase.auth.FirebaseUser
 
 // Component 3: Authentication Screen (Supports /login, /signup, and /owner-login)
 @Composable
@@ -72,6 +73,7 @@ fun AuthenticationScreen(
     pendingVideoId: String? = null,
     onToggleOwnerMode: (Boolean) -> Unit = {},
     onAuthSuccess: () -> Unit,
+    onAuthSuccessUser: ((FirebaseUser) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -258,6 +260,15 @@ fun AuthenticationScreen(
                                     },
                                     onStageChanged = { stage ->
                                         loadingStage = stage
+                                    },
+                                    onAuthSuccessUser = { signedIn ->
+                                        isLoading = false
+                                        errorMessage = null
+                                        if (onAuthSuccessUser != null) {
+                                            onAuthSuccessUser(signedIn)
+                                        } else {
+                                            onAuthSuccess()
+                                        }
                                     },
                                 )
                             },

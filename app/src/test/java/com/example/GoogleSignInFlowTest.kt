@@ -153,5 +153,13 @@ class GoogleSignInFlowTest {
             FirebaseNetworkException("offline"),
         )
         assertTrue(networkMsg.contains("Network error"))
+
+        val nestedCauseMsg = formatAuthErrorMessage(
+            GetCredentialUnknownException(null),
+        )
+        assertTrue(nestedCauseMsg.contains("GetCredentialUnknownException"))
+        val withCause = RuntimeException("", IllegalStateException("DEVELOPER_ERROR_10"))
+        assertTrue(formatAuthErrorMessage(withCause).contains("DEVELOPER_ERROR_10"))
+        assertTrue(formatAuthErrorMessage(withCause).contains("IllegalStateException"))
     }
 }
