@@ -130,8 +130,8 @@ fun IndiaTikTokApp(
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(Unit) {
-        if (currentUser == null) {
+    LaunchedEffect(showSplash) {
+        if (!showSplash && currentUser == null) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,

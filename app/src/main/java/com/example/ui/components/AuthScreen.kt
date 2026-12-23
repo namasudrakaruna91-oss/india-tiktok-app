@@ -33,6 +33,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,7 +77,14 @@ fun AuthenticationScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
+    var loadingStage by remember { mutableStateOf("Connecting to Google…") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            isLoading = false
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -202,7 +210,9 @@ fun AuthenticationScreen(
                             Surface(
                                 color = CrimsonSoft,
                                 shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_error_banner"),
                             ) {
                                 Text(
                                     text = errorMessage!!,
@@ -213,15 +223,28 @@ fun AuthenticationScreen(
                             }
                         }
 
+                        if (isLoading) {
+                            Text(
+                                text = loadingStage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("auth_status_label"),
+                            )
+                        }
+
                         Button(
                             onClick = {
+                                if (isLoading) return@Button
                                 isLoading = true
+                                loadingStage = "Opening Google account chooser…"
                                 errorMessage = null
                                 onGoogleSignInClicked(
                                     context = context,
                                     credentialManager = credentialManager,
                                     onAuthSuccess = {
                                         isLoading = false
+                                        errorMessage = null
                                         onAuthSuccess()
                                     },
                                     onAuthError = { msg ->
@@ -229,7 +252,13 @@ fun AuthenticationScreen(
                                         errorMessage = msg
                                     },
                                     scope = scope,
-                                    onAuthCancelled = { isLoading = false },
+                                    onAuthCancelled = {
+                                        isLoading = false
+                                        errorMessage = "Google Sign-In was cancelled. Tap below to try again."
+                                    },
+                                    onStageChanged = { stage ->
+                                        loadingStage = stage
+                                    },
                                 )
                             },
                             enabled = !isLoading,
