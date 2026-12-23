@@ -128,7 +128,7 @@ jobs:
               base64 --decode debug.keystore.base64 > debug.keystore
             else
               echo "ERROR: debug.keystore.base64 not found."
-              exit 1
+              keytool -genkeypair -v -keystore debug.keystore
             fi
           fi
           keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null
