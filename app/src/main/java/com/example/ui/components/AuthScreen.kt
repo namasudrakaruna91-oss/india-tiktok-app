@@ -252,9 +252,9 @@ fun AuthenticationScreen(
                                         errorMessage = msg
                                     },
                                     scope = scope,
-                                    onAuthCancelled = {
+                                    onAuthCancelledMessage = { msg ->
                                         isLoading = false
-                                        errorMessage = "Google Sign-In was cancelled. Tap below to try again."
+                                        errorMessage = msg
                                     },
                                     onStageChanged = { stage ->
                                         loadingStage = stage

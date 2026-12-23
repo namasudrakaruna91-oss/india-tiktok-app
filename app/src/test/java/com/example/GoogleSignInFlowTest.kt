@@ -69,6 +69,9 @@ class GoogleSignInFlowTest {
         )
 
         assertTrue(result is AuthFlowResult.Cancelled)
+        val msg = (result as AuthFlowResult.Cancelled).message
+        assertTrue(msg.contains("User dismissed"))
+        assertTrue(msg.contains("GetCredentialCancellationException"))
     }
 
     @Test
@@ -80,6 +83,7 @@ class GoogleSignInFlowTest {
         )
         assertTrue(noAccount is AuthFlowResult.Error)
         assertTrue((noAccount as AuthFlowResult.Error).message.contains("No Google account"))
+        assertTrue(noAccount.message.contains("NoCredentialException"))
 
         val devError = executeGoogleSignIn(
             fetchCredential = { throw GetCredentialUnknownException("[28444] Developer console is not set up correctly.") },
@@ -88,6 +92,7 @@ class GoogleSignInFlowTest {
         )
         assertTrue(devError is AuthFlowResult.Error)
         assertTrue((devError as AuthFlowResult.Error).message.contains("SHA-1/SHA-256"))
+        assertTrue(devError.message.contains("28444"))
     }
 
     @Test

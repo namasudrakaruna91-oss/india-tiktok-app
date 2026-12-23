@@ -62,37 +62,45 @@ internal fun isValidWebClientId(clientId: String?): Boolean {
         trimmed.contains('.')
 }
 
+private fun sanitizeErrorDetail(raw: String): String = raw
+    .replace(Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*"), "[redacted-token]")
+    .replace(Regex("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"), "[redacted-email]")
+    .trim()
+    .take(240)
+
 internal fun formatAuthErrorMessage(error: Throwable): String {
-    val rawMessage = error.message.orEmpty()
+    val rawMessage = sanitizeErrorDetail(error.message.orEmpty())
+    val errorType = error.javaClass.simpleName.ifBlank { "Exception" }
+    val detailSuffix = if (rawMessage.isNotBlank()) " [$errorType: $rawMessage]" else " [$errorType]"
     val lower = rawMessage.lowercase()
     return when {
         error is TimeoutCancellationException ->
-            "Google Sign-In timed out. Check your internet connection and Google Play Services, then try again."
+            "Google Sign-In timed out. Check your internet connection and Google Play Services, then try again.$detailSuffix"
         error is NoCredentialException ->
-            "No Google account is available on this device. Add a Gmail account in Android Settings and try again."
+            "No Google account is available on this device. Add a Gmail account in Android Settings and try again.$detailSuffix"
         error is GetCredentialInterruptedException ->
-            "Google Sign-In was interrupted. Please tap Sign in with Google again."
+            "Google Sign-In was interrupted. Please tap Sign in with Google again.$detailSuffix"
         error is GetCredentialProviderConfigurationException ->
-            "Google Play Services Credential Manager is unavailable on this device. Update Google Play Services and try again."
+            "Google Play Services Credential Manager is unavailable on this device. Update Google Play Services and try again.$detailSuffix"
         error is GetCredentialUnsupportedException ->
-            "Google Sign-In is not supported by this device configuration. Update Google Play Services and try again."
+            "Google Sign-In is not supported by this device configuration. Update Google Play Services and try again.$detailSuffix"
         error is GoogleIdTokenParsingException ->
-            "Failed to read Google account token. Please try signing in again."
+            "Failed to read Google account token. Please try signing in again.$detailSuffix"
         error is FirebaseNetworkException ->
-            "Network error while connecting to Firebase Authentication. Check your internet connection and try again."
+            "Network error while connecting to Firebase Authentication. Check your internet connection and try again.$detailSuffix"
         error is FirebaseAuthException -> when (error.errorCode) {
             "ERROR_NETWORK_REQUEST_FAILED" ->
-                "Network error while signing in to Firebase. Please check your internet connection."
+                "Network error while signing in to Firebase. Please check your internet connection.$detailSuffix"
             "ERROR_OPERATION_NOT_ALLOWED" ->
-                "Google Sign-In is disabled in Firebase Console. Enable Google under Authentication > Sign-in method."
+                "Google Sign-In is disabled in Firebase Console. Enable Google under Authentication > Sign-in method.$detailSuffix"
             "ERROR_INVALID_CREDENTIAL", "ERROR_INVALID_CUSTOM_TOKEN" ->
-                "Google login token was rejected by Firebase. Please try again."
+                "Google login token was rejected by Firebase. Please try again.$detailSuffix"
             "ERROR_USER_DISABLED" ->
-                "This account has been disabled."
+                "This account has been disabled.$detailSuffix"
             "ERROR_APP_NOT_AUTHORIZED" ->
-                "This app certificate is not authorized in Firebase. Verify SHA-1/SHA-256 and package name."
+                "This app certificate is not authorized in Firebase. Verify SHA-1/SHA-256 and package name.$detailSuffix"
             else ->
-                "Firebase sign-in failed (${error.errorCode}). Please try again."
+                "Firebase sign-in failed (${error.errorCode}). Please try again.$detailSuffix"
         }
         error is GetCredentialException && (
             lower.contains("developer_error") ||
@@ -102,12 +110,13 @@ internal fun formatAuthErrorMessage(error: Throwable): String {
                 lower.contains("reauth") ||
                 lower.contains("sha")
             ) ->
-            "Google Sign-In authorization failed for this APK certificate. Confirm SHA-1/SHA-256 and Web Client ID in Firebase Console."
+            "Google Sign-In authorization failed for this APK certificate. Confirm SHA-1/SHA-256 and Web Client ID in Firebase Console.$detailSuffix"
         error is GetCredentialException ->
-            rawMessage.takeIf { it.isNotBlank() }?.let { "Google Sign-In failed: $it" }
-                ?: "Google Sign-In failed. Please try again."
+            rawMessage.takeIf { it.isNotBlank() }?.let { "Google Sign-In failed: $it [$errorType]" }
+                ?: "Google Sign-In failed. Please try again. [$errorType]"
         else ->
-            error.localizedMessage?.takeIf { it.isNotBlank() } ?: "Sign in failed. Please try again."
+            error.localizedMessage?.let(::sanitizeErrorDetail)?.takeIf { it.isNotBlank() }?.let { "$it [$errorType]" }
+                ?: "Sign in failed. Please try again. [$errorType]"
     }
 }
 
@@ -140,8 +149,14 @@ internal suspend fun executeGoogleSignIn(
         } else {
             AuthFlowResult.Error("Firebase did not return an authenticated user session. Please try again.")
         }
-    } catch (_: GetCredentialCancellationException) {
-        AuthFlowResult.Cancelled()
+    } catch (e: GetCredentialCancellationException) {
+        val reason = sanitizeErrorDetail(e.message.orEmpty())
+        val message = if (reason.isNotBlank()) {
+            "Google Sign-In cancelled: $reason [GetCredentialCancellationException]"
+        } else {
+            "Google Sign-In was cancelled. [GetCredentialCancellationException]"
+        }
+        AuthFlowResult.Cancelled(message)
     } catch (e: TimeoutCancellationException) {
         AuthFlowResult.Error(formatAuthErrorMessage(e))
     } catch (e: CancellationException) {
@@ -224,6 +239,7 @@ fun onGoogleSignInClicked(
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
     onStageChanged: (String) -> Unit = {},
+    onAuthCancelledMessage: ((String) -> Unit)? = null,
 ) {
     // Prevent a lingering silent auto-sign-in call from colliding with interactive Credential Manager UI.
     cancelPendingAutoSignIn()
@@ -265,8 +281,12 @@ fun onGoogleSignInClicked(
             when (result) {
                 is AuthFlowResult.Success -> onAuthSuccess()
                 is AuthFlowResult.Cancelled -> {
-                    Log.w("Auth", "Google Sign-In flow cancelled or dismissed.")
-                    onAuthCancelled()
+                    Log.w("Auth", "Google Sign-In flow cancelled: ${result.message}")
+                    if (onAuthCancelledMessage != null) {
+                        onAuthCancelledMessage(result.message)
+                    } else {
+                        onAuthCancelled()
+                    }
                 }
                 is AuthFlowResult.Error -> {
                     Log.e("Auth", "Google Sign-In error: ${result.message}")
@@ -275,7 +295,13 @@ fun onGoogleSignInClicked(
             }
         } catch (e: CancellationException) {
             // Outer UI scope cancelled (e.g., rotation/unmount); never leave spinner stuck if still observed.
-            if (!settled) onAuthCancelled()
+            if (!settled) {
+                if (onAuthCancelledMessage != null) {
+                    onAuthCancelledMessage("Google Sign-In interrupted before completion. Please try again.")
+                } else {
+                    onAuthCancelled()
+                }
+            }
             throw e
         }
     }
