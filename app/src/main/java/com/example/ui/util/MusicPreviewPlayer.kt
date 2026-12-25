@@ -65,16 +65,13 @@ class MusicPreviewPlayer(
         fun resolveAudioUrl(
             musicId: String,
             tracks: List<MusicTrackRecord>,
+            directPreviewUrl: String = "",
         ): String {
+            val direct = directPreviewUrl.trim()
+            if (direct.isNotEmpty()) return direct
             val cleanId = musicId.trim()
             if (cleanId.isEmpty()) return ""
-            val fromCatalog = tracks.firstOrNull { it.id == cleanId }?.audioUrl?.trim().orEmpty()
-            if (fromCatalog.isNotEmpty()) return fromCatalog
-            return SeedCatalog.defaultFallbackMusicTracks
-                .firstOrNull { it.id == cleanId }
-                ?.audioUrl
-                ?.trim()
-                .orEmpty()
+            return tracks.firstOrNull { it.id == cleanId }?.audioUrl?.trim().orEmpty()
         }
     }
 

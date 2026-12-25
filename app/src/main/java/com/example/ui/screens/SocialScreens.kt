@@ -311,6 +311,19 @@ fun ProfileScreen(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
+                        Surface(
+                            color = NoirBackground,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("profile_version_badge"),
+                        ) {
+                            Text(
+                                text = "v15",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NoirTextPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(
@@ -727,7 +740,7 @@ fun UploadVideoScreen(
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var isInspectingMedia by remember { mutableStateOf(false) }
     var caption by rememberSaveable { mutableStateOf("") }
-    var hashtags by rememberSaveable { mutableStateOf("#indiatiktok #mumbai") }
+    var hashtags by rememberSaveable { mutableStateOf("#kabrazo #mumbai") }
     var category by rememberSaveable { mutableStateOf(SeedCatalog.categories.first()) }
     var language by rememberSaveable { mutableStateOf(selectedLang) }
     var posterKey by rememberSaveable { mutableStateOf("mumbai") }
@@ -934,6 +947,17 @@ fun UploadVideoScreen(
             if (restored != null) {
                 acceptPickedUri(restored, pickedSource.ifBlank { "Gallery" })
             }
+        }
+    }
+
+    // Navigate Home ONLY after BOTH Firebase Storage upload AND Firestore document creation succeed.
+    // On any failure, uploadState is UploadState.Error and we strictly remain on the Upload screen.
+    LaunchedEffect(uploadState) {
+        val st = uploadState
+        if (st is UploadState.Success && st.storageSynced && !st.copyrightFlagged) {
+            vm.showFeedbackMessage("Upload successful")
+            vm.resetUploadState()
+            onDone()
         }
     }
 
@@ -1379,7 +1403,7 @@ fun UploadVideoScreen(
                 value = hashtags,
                 onValueChange = { hashtags = it },
                 labelText = "Hashtags",
-                placeholderText = "#indiatiktok #mumbai",
+                placeholderText = "#kabrazo #mumbai",
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -1542,7 +1566,7 @@ fun UploadVideoScreen(
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                                     modifier = Modifier.weight(1f).height(48.dp),
-                                ) { Text("View in Profile") }
+                                ) { Text("Go Home") }
                                 OutlinedButton(
                                     onClick = {
                                         caption = ""
@@ -1603,6 +1627,7 @@ fun UploadVideoScreen(
                                             musicId = selectedMusic?.id.orEmpty(),
                                             songTitle = selectedMusic?.title.orEmpty(),
                                             singerName = selectedMusic?.singer.orEmpty(),
+                                            musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
                                             fileName = pickedMeta?.fileName.orEmpty(),
                                             context = context.applicationContext,
                                         )
@@ -1639,6 +1664,7 @@ fun UploadVideoScreen(
                         musicId = selectedMusic?.id.orEmpty(),
                         songTitle = selectedMusic?.title.orEmpty(),
                         singerName = selectedMusic?.singer.orEmpty(),
+                        musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
                         fileName = pickedMeta?.fileName.orEmpty(),
                         context = context.applicationContext,
                     )

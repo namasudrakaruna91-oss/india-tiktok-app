@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.aistudio.indiatiktok.krntvx",
+      "sha256_cert_fingerprints": [
+        "AB:63:82:A5:79:85:C8:B7:60:38:7A:F8:46:95:2E:CB:96:27:1E:D6:33:D7:E1:6A:DC:C7:66:B0:FC:92:00:82",
+        "REPLACE_WITH_PLAY_STORE_OR_RELEASE_KEYSTORE_SHA256"
+      ]
+    }
+  }
+]

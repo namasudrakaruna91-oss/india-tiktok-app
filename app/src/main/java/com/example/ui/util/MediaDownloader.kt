@@ -20,7 +20,7 @@ object MediaDownloader {
     fun buildAppDeepLink(videoId: String): String = "$APP_SCHEME://watch?id=${Uri.encode(videoId.trim())}"
 
     /**
-     * Parses a shared INDIA TIKTOK video URI and returns the exact sanitized video ID,
+     * Parses a shared KABRAZO video URI and returns the exact sanitized video ID,
      * rejecting unrelated hosts, schemes, or invalid characters.
      */
     fun extractSharedVideoId(uri: Uri?): String? {
@@ -99,7 +99,7 @@ object MediaDownloader {
                 .setAllowedOverRoaming(false)
                 .setDestinationInExternalPublicDir(
                     Environment.DIRECTORY_DOWNLOADS,
-                    "indiatiktok_${safeName}.$ext",
+                    "kabrazo_${safeName}.$ext",
                 )
             manager.enqueue(request)
         }

@@ -139,15 +139,17 @@ fun AppTopBar(
                     modifier = Modifier.weight(1f),
                 )
 
-                IconButton(
-                    onClick = onOwnerClick,
-                    modifier = Modifier.testTag("top_bar_owner_btn"),
-                ) {
-                    Icon(
-                        imageVector = if (showOwnerBadge) Icons.Filled.AdminPanelSettings else Icons.Filled.Lock,
-                        contentDescription = if (showOwnerBadge) stringResource(R.string.owner_console_title) else stringResource(R.string.owner_login_title),
-                        tint = if (showOwnerBadge) CrimsonPrimary else NoirTextSecondary,
-                    )
+                if (!transparentOverlay) {
+                    IconButton(
+                        onClick = onOwnerClick,
+                        modifier = Modifier.testTag("top_bar_owner_btn"),
+                    ) {
+                        Icon(
+                            imageVector = if (showOwnerBadge) Icons.Filled.AdminPanelSettings else Icons.Filled.Lock,
+                            contentDescription = if (showOwnerBadge) stringResource(R.string.owner_console_title) else stringResource(R.string.owner_login_title),
+                            tint = if (showOwnerBadge) CrimsonPrimary else NoirTextSecondary,
+                        )
+                    }
                 }
 
                 IconButton(
@@ -161,15 +163,17 @@ fun AppTopBar(
                     )
                 }
 
-                IconButton(
-                    onClick = onMenuClick,
-                    modifier = Modifier.testTag("top_bar_menu_btn"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Menu,
-                        contentDescription = "Open all pages directory",
-                        tint = NoirTextPrimary,
-                    )
+                if (!transparentOverlay) {
+                    IconButton(
+                        onClick = onMenuClick,
+                        modifier = Modifier.testTag("top_bar_menu_btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = "Open all pages directory",
+                            tint = NoirTextPrimary,
+                        )
+                    }
                 }
             }
             if (!transparentOverlay) {

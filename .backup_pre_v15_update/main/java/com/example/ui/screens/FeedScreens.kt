@@ -1,0 +1,1496 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.FitnessCenter
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.CommentRecord
+import com.example.ui.util.AppSafetyAndLanguageHelper
+import com.example.ui.util.FeedAndSocialHelpers
+import com.example.ui.util.MediaDownloader
+import com.example.ui.util.SearchEngine
+import com.example.ui.util.SearchFilter
+import com.example.ui.util.SearchSuggestionKind
+import com.example.ui.util.SoundEffectsManager
+import com.example.data.SeedCatalog
+import com.example.data.VideoRecord
+import kotlinx.coroutines.launch
+import com.example.ui.components.IndiaTikTokLoadingView
+import com.example.ui.components.IndiaTikTokLogo
+import com.example.ui.components.IndiaTikTokLogoHeader
+import com.example.ui.components.IndiaTikTokLogoSize
+import com.example.ui.components.QrCodeView
+import com.example.ui.components.VerticalVideoPlayer
+import com.example.ui.components.VideoGridCard
+import com.example.ui.components.VideoSharePanel
+import com.example.ui.components.formatCount
+import com.example.ui.navigation.AppRoute
+import com.example.ui.theme.CrimsonPrimary
+import com.example.ui.theme.NoirBackground
+import com.example.ui.theme.NoirBorder
+import com.example.ui.theme.NoirSurface
+import com.example.ui.theme.NoirSurfaceElevated
+import com.example.ui.theme.NoirTextMuted
+import com.example.ui.theme.NoirTextPrimary
+import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.NoirTextSecondary
+import com.example.ui.util.MusicPreviewPlayer
+import com.example.ui.viewmodel.AppViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun VerticalFeedScreen(
+    vm: AppViewModel,
+    videos: List<VideoRecord>,
+    onNavigate: (AppRoute, String) -> Unit,
+    initialVideoId: String = "",
+    hasMorePages: Boolean = false,
+    onLoadMore: () -> Unit = {},
+) {
+    val likedIds by vm.likedVideoIds.collectAsState()
+    val likedCommentIds by vm.likedCommentIds.collectAsState()
+    val savedIds by vm.savedVideoIds.collectAsState()
+    val followedIds by vm.followedUserIds.collectAsState()
+    val soundEnabled by vm.soundEnabled.collectAsState()
+    val autoScrollEnabled by vm.autoScrollEnabled.collectAsState()
+    val musicTracks by vm.musicTracks.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val comments by vm.activeComments.collectAsState()
+    val threadedComments = remember(comments) {
+        FeedAndSocialHelpers.groupThreadedComments(comments)
+    }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val soundEffects = remember(context) { SoundEffectsManager(context) }
+    LaunchedEffect(soundEnabled) { soundEffects.setSoundEnabled(soundEnabled) }
+    DisposableEffect(soundEffects) { onDispose { soundEffects.release() } }
+
+    val safeVideos = remember(videos) {
+        FeedAndSocialHelpers.deduplicateVideos(videos.ifEmpty { SeedCatalog.licensedPreviewVideos })
+    }
+    val startIdx = remember(initialVideoId) {
+        safeVideos.indexOfFirst { it.id == initialVideoId }.coerceAtLeast(0)
+    }
+    val pagerState = rememberPagerState(initialPage = startIdx, pageCount = { safeVideos.size })
+
+    // If a deep-linked video arrives asynchronously after initial composition, jump straight to it
+    LaunchedEffect(initialVideoId, safeVideos) {
+        if (initialVideoId.isNotBlank()) {
+            val targetIdx = safeVideos.indexOfFirst { it.id == initialVideoId }
+            if (targetIdx >= 0 && targetIdx != pagerState.currentPage) {
+                pagerState.scrollToPage(targetIdx)
+            }
+        }
+    }
+
+    // Trigger incremental pagination smoothly before the user reaches the end of the loaded slice
+    LaunchedEffect(pagerState.currentPage, safeVideos.size, hasMorePages) {
+        if (hasMorePages && safeVideos.isNotEmpty() && pagerState.currentPage >= safeVideos.size - 2) {
+            onLoadMore()
+        }
+    }
+
+    var commentVideo by remember { mutableStateOf<VideoRecord?>(null) }
+    var shareVideo by remember { mutableStateOf<VideoRecord?>(null) }
+    var reportVideo by remember { mutableStateOf<VideoRecord?>(null) }
+    var commentText by remember { mutableStateOf("") }
+    var replyTargetId by remember { mutableStateOf("") }
+    var replyTargetUser by remember { mutableStateOf("") }
+    var reportReason by remember { mutableStateOf("") }
+    var isFullScreen by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NoirBackground),
+        contentAlignment = Alignment.Center,
+    ) {
+        val playerMaxWidth = if (isFullScreen || maxWidth < 600.dp) maxWidth else 1056.dp
+        VerticalPager(
+            state = pagerState,
+            modifier = Modifier
+                .widthIn(max = playerMaxWidth)
+                .fillMaxSize()
+                .background(NoirBackground),
+        ) { page ->
+            val video = safeVideos[page]
+            val isActive = pagerState.currentPage == page
+            VerticalVideoPlayer(
+                video = video,
+                isActive = isActive,
+                liked = video.id in likedIds,
+                saved = video.id in savedIds,
+                following = video.userId in followedIds,
+                soundEnabled = soundEnabled,
+                attachedAudioUrl = MusicPreviewPlayer.resolveAudioUrl(video.musicId, musicTracks),
+                isFullScreen = isFullScreen,
+                autoScrollEnabled = autoScrollEnabled,
+                canAutoAdvance = page < safeVideos.lastIndex || hasMorePages,
+                onToggleAutoScroll = {
+                    vm.recordTouchEvent()
+                    soundEffects.playTap()
+                    vm.toggleAutoScroll()
+                },
+                onVideoCompleted = {
+                    val nextPage = FeedAndSocialHelpers.nextAutoScrollIndex(
+                        autoScrollEnabled = autoScrollEnabled,
+                        currentIndex = page,
+                        totalCount = safeVideos.size,
+                    )
+                    if (nextPage != null && pagerState.currentPage == page) {
+                        scope.launch {
+                            if (nextPage >= safeVideos.size - 2 && hasMorePages) onLoadMore()
+                            pagerState.animateScrollToPage(nextPage)
+                        }
+                    } else if (hasMorePages) {
+                        onLoadMore()
+                    }
+                },
+                onToggleFullScreen = {
+                    vm.recordTouchEvent()
+                    soundEffects.playTap()
+                    isFullScreen = !isFullScreen
+                },
+                onToggleSound = {
+                    vm.recordTouchEvent()
+                    val willEnable = !soundEnabled
+                    soundEffects.setSoundEnabled(willEnable)
+                    if (willEnable) soundEffects.playTap()
+                    vm.toggleSound()
+                },
+                onLike = {
+                    vm.recordTouchEvent()
+                    soundEffects.playLike()
+                    vm.toggleLike(video.id)
+                },
+                onSave = {
+                    vm.recordTouchEvent()
+                    soundEffects.playSave()
+                    vm.toggleSave(video.id)
+                },
+                onFollow = {
+                    vm.recordTouchEvent()
+                    soundEffects.playTap()
+                    vm.toggleFollow(video.userId, video.creatorUsername)
+                },
+                onOpenComments = {
+                    vm.recordTouchEvent()
+                    soundEffects.playTap()
+                    vm.loadCommentsFor(video.id)
+                    commentVideo = video
+                },
+                onOpenShare = {
+                    vm.recordTouchEvent()
+                    if (!ownerConfig.sharingEnabled && !vm.isVerifiedOwner) {
+                        vm.showFeedbackMessage("Sharing is currently turned OFF by the Owner.")
+                    } else {
+                        soundEffects.playShare()
+                        shareVideo = video
+                    }
+                },
+                onDownload = {
+                    vm.recordTouchEvent()
+                    if (!ownerConfig.downloadsEnabled && !vm.isVerifiedOwner) {
+                        vm.showFeedbackMessage("Downloads are currently turned OFF by the Owner.")
+                    } else {
+                        soundEffects.playTap()
+                        val result = MediaDownloader.enqueueDownload(context, video)
+                        if (result.isSuccess) {
+                            vm.recordDownload("video_${video.id}")
+                            vm.showFeedbackMessage("Download started — check Downloads folder / notification bar.")
+                        } else {
+                            vm.showFeedbackMessage(result.exceptionOrNull()?.message ?: "Unable to download video.")
+                        }
+                    }
+                },
+                onReport = {
+                    vm.recordTouchEvent()
+                    reportVideo = video
+                },
+                onCreatorClick = {
+                    vm.recordTouchEvent()
+                    onNavigate(AppRoute.CREATOR_PROFILE, video.creatorUsername)
+                },
+                onHashtagClick = { tag ->
+                    vm.recordTouchEvent()
+                    onNavigate(AppRoute.HASHTAG_DETAIL, tag)
+                },
+                onTelemetry = { vm.updateVideoTelemetry(it) },
+            )
+        }
+    }
+
+    commentVideo?.let { target ->
+        ModalBottomSheet(
+            onDismissRequest = { commentVideo = null; replyTargetId = ""; replyTargetUser = "" },
+            containerColor = NoirSurface,
+            contentColor = NoirTextPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Comments (${comments.size})", style = MaterialTheme.typography.titleMedium)
+                    IconButton(onClick = { commentVideo = null; replyTargetId = ""; replyTargetUser = "" }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close comments", tint = NoirTextSecondary)
+                    }
+                }
+                if (threadedComments.isEmpty()) {
+                    Text(
+                        "No comments yet. Start the conversation below.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NoirTextMuted,
+                        modifier = Modifier.padding(vertical = 24.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(280.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(threadedComments, key = { it.comment.id.ifBlank { it.comment.hashCode().toString() } }) { thread ->
+                            val parent = thread.comment
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                CommentThreadCard(
+                                    comment = parent,
+                                    isReply = false,
+                                    isLiked = parent.id in likedCommentIds,
+                                    canDelete = parent.userId == vm.currentUserId || vm.isVerifiedOwner,
+                                    onLike = { vm.toggleCommentLike(parent.id) },
+                                    onReply = {
+                                        replyTargetId = parent.id
+                                        replyTargetUser = parent.username
+                                    },
+                                    onDelete = { vm.deleteComment(parent.id, target.id) },
+                                )
+                                thread.replies.forEach { reply ->
+                                    CommentThreadCard(
+                                        comment = reply,
+                                        isReply = true,
+                                        isLiked = reply.id in likedCommentIds,
+                                        canDelete = reply.userId == vm.currentUserId || vm.isVerifiedOwner,
+                                        onLike = { vm.toggleCommentLike(reply.id) },
+                                        onReply = {
+                                            replyTargetId = parent.id
+                                            replyTargetUser = reply.username
+                                        },
+                                        onDelete = { vm.deleteComment(reply.id, target.id) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (replyTargetId.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (replyTargetUser.isNotBlank()) "Replying to @$replyTargetUser" else "Replying to comment",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = CrimsonPrimary,
+                        )
+                        TextButton(onClick = { replyTargetId = ""; replyTargetUser = "" }) {
+                            Text("Cancel", color = NoirTextSecondary)
+                        }
+                    }
+                }
+                if (!ownerConfig.commentsEnabled && !vm.isVerifiedOwner) {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp).testTag("comments_paused_notice"),
+                    ) {
+                        Text(
+                            "Comments are currently turned OFF by the Owner. Existing comments remain visible.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        NoirInputField(
+                            value = commentText,
+                            onValueChange = { commentText = it },
+                            placeholderText = if (replyTargetId.isNotBlank()) "Write a reply…" else "Add a comment…",
+                            singleLine = true,
+                            textSizeSp = 20,
+                            modifier = Modifier.weight(1f).testTag("comment_input"),
+                        )
+                        IconButton(
+                            onClick = {
+                                if (commentText.isNotBlank()) {
+                                    soundEffects.playComment()
+                                    vm.postComment(target.id, commentText, replyTargetId)
+                                    commentText = ""
+                                    replyTargetId = ""
+                                    replyTargetUser = ""
+                                }
+                            },
+                            modifier = Modifier.testTag("comment_send_button"),
+                        ) {
+                            Icon(Icons.Filled.Send, contentDescription = "Send comment", tint = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    shareVideo?.let { target ->
+        VideoSharePanel(
+            video = target,
+            onDismiss = { shareVideo = null },
+            onCopied = { msg ->
+                vm.showFeedbackMessage(msg)
+                shareVideo = null
+            },
+            onDownload = {
+                val result = MediaDownloader.enqueueDownload(context, target)
+                if (result.isSuccess) {
+                    vm.recordDownload("video_${target.id}")
+                    vm.showFeedbackMessage("Download started — check Downloads folder / notification bar.")
+                } else {
+                    vm.showFeedbackMessage(result.exceptionOrNull()?.message ?: "Unable to download video.")
+                }
+                shareVideo = null
+            },
+            onShareRecorded = {
+                soundEffects.playShare()
+                vm.recordShare(target.id)
+            },
+        )
+    }
+
+    reportVideo?.let { target ->
+        AlertDialog(
+            onDismissRequest = { reportVideo = null },
+            containerColor = NoirSurfaceElevated,
+            title = { Text("Report Video", color = NoirTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Help keep KABRAZO safe. Tell us what's wrong with this video.", color = NoirTextSecondary)
+                    NoirInputField(
+                        value = reportReason,
+                        onValueChange = { reportReason = it },
+                        placeholderText = "Reason (spam, copyright, safety…)",
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.reportContent("video", target.id, reportReason.ifBlank { "Community guideline review" })
+                        reportReason = ""
+                        reportVideo = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                ) { Text("Submit Report") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reportVideo = null }) { Text("Cancel", color = NoirTextSecondary) }
+            },
+        )
+    }
+}
+
+@Composable
+private fun CommentThreadCard(
+    comment: CommentRecord,
+    isReply: Boolean,
+    isLiked: Boolean,
+    canDelete: Boolean,
+    onLike: () -> Unit,
+    onReply: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Surface(
+        color = if (isReply) NoirBackground else NoirSurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (isReply) CrimsonPrimary.copy(alpha = 0.35f) else NoirBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (isReply) 22.dp else 0.dp)
+            .testTag(if (isReply) "comment_reply_card_${comment.id}" else "comment_card_${comment.id}"),
+    ) {
+        Column(modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "@${comment.username.ifBlank { "creator" }}",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = CrimsonPrimary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.testTag("comment_delete_${comment.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = "Delete comment",
+                            tint = NoirTextMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+            Text(
+                text = comment.body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = NoirTextPrimary,
+                modifier = Modifier.padding(end = 8.dp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = onLike,
+                    modifier = Modifier.testTag("comment_like_${comment.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = if (isLiked) "Unlike comment" else "Like comment",
+                        tint = if (isLiked) CrimsonPrimary else NoirTextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                Text(
+                    text = formatCount(comment.likesCount.coerceAtLeast(0L)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isLiked) CrimsonPrimary else NoirTextSecondary,
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = onReply,
+                    modifier = Modifier.height(48.dp).testTag("comment_reply_button_${comment.id}"),
+                ) {
+                    Text(
+                        text = "Reply",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = NoirTextSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ExploreScreen(
+    vm: AppViewModel,
+    onNavigate: (AppRoute, String) -> Unit,
+    filterCategory: String = "",
+    trendingOnly: Boolean = false,
+) {
+    val allVideos by vm.feedVideos.collectAsState()
+    val flaggedAdultIds by vm.flaggedAdultVideoIds.collectAsState()
+    var activeCategory by remember(filterCategory) { mutableStateOf(filterCategory.ifBlank { "All" }) }
+
+    val filtered = remember(allVideos, flaggedAdultIds, activeCategory, trendingOnly) {
+        val safe = allVideos.filter {
+            AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedAdultIds)
+        }
+        val list = if (activeCategory == "All") safe
+        else safe.filter { it.category.equals(activeCategory, ignoreCase = true) }
+        if (trendingOnly) list.sortedByDescending { it.viewsCount } else list
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NoirBackground)
+            .widthIn(max = 1080.dp),
+    ) {
+        if (trendingOnly || filterCategory.equals("Fitness", true)) {
+            Surface(
+                color = NoirSurfaceElevated,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IndiaTikTokLogo(
+                        size = IndiaTikTokLogoSize.SMALL,
+                        showBorder = true,
+                        testTag = "explore_banner_logo",
+                    )
+                    Icon(
+                        imageVector = if (trendingOnly) Icons.Filled.TrendingUp else Icons.Filled.FitnessCenter,
+                        contentDescription = null,
+                        tint = CrimsonPrimary,
+                    )
+                    Column {
+                        Text(
+                            text = if (trendingOnly) "Trending Across India" else "Fitness Vertical Feed",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NoirTextPrimary,
+                        )
+                        Text(
+                            text = if (trendingOnly) "Ranked by real views & engagement" else "High-contrast training reels & endurance tips",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                }
+            }
+        } else {
+            IndiaTikTokLogoHeader(
+                title = "Explore KABRAZO",
+                subtitle = "Discover creators & films across India",
+                logoSize = IndiaTikTokLogoSize.SMALL,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item {
+                CategoryPill("All", activeCategory == "All") { activeCategory = "All" }
+            }
+            items(SeedCatalog.categories) { cat ->
+                CategoryPill(cat, activeCategory == cat) { activeCategory = cat }
+            }
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 160.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(filtered, key = { it.id }) { video ->
+                VideoGridCard(
+                    video = video,
+                    onClick = { onNavigate(AppRoute.WATCH, video.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) CrimsonPrimary else NoirSurfaceElevated,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, if (selected) CrimsonPrimary else NoirBorder),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (selected) NoirTextPrimary else NoirTextSecondary,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+        )
+    }
+}
+
+@Composable
+fun SearchScreen(
+    vm: AppViewModel,
+    onNavigate: (AppRoute, String) -> Unit,
+    onOpenMusicLibrary: (String) -> Unit = {},
+) {
+    val videos by vm.feedVideos.collectAsState()
+    val profiles by vm.profiles.collectAsState()
+    val hashtagDocs by vm.hashtags.collectAsState()
+    val history by vm.searchHistory.collectAsState()
+    val musicTracks by vm.musicTracks.collectAsState()
+    val musicLoadError by vm.musicLoadError.collectAsState()
+    val flaggedAdultIds by vm.flaggedAdultVideoIds.collectAsState()
+
+    var query by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(SearchFilter.ALL) }
+    var activeLang by remember { mutableStateOf("All") }
+
+    val searchVideos = remember(videos) {
+        val coveredLangs = videos.map { it.languageCode.lowercase() }.toSet()
+        val extras = SeedCatalog.allLanguagePreviewVideos.filter { it.languageCode.lowercase() !in coveredLangs }
+        (videos + extras).distinctBy { it.id }
+    }
+
+    val results = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, query, activeFilter, activeLang) {
+        SearchEngine.search(
+            rawQuery = query,
+            videos = searchVideos,
+            profiles = profiles,
+            hashtagDocs = hashtagDocs,
+            filter = activeFilter,
+            musicTracks = musicTracks,
+            languageFilter = activeLang,
+            blockedVideoIds = flaggedAdultIds,
+        )
+    }
+
+    val suggestions = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, history, query) {
+        SearchEngine.buildSuggestions(
+            rawQuery = query,
+            videos = searchVideos,
+            profiles = profiles,
+            hashtagDocs = hashtagDocs,
+            recentHistory = history,
+            musicTracks = musicTracks,
+            blockedVideoIds = flaggedAdultIds,
+        )
+    }
+
+    val clearSearch: () -> Unit = {
+        query = ""
+        activeFilter = SearchFilter.ALL
+        activeLang = "All"
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NoirBackground)
+            .imePadding(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item {
+            IndiaTikTokLogoHeader(
+                title = "Search KABRAZO",
+                subtitle = "Search videos, creators, songs & hashtags across 41 languages",
+                logoSize = IndiaTikTokLogoSize.SMALL,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+            )
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                NoirInputField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholderText = "Search creators, @user, songs, videos, #tags (41 languages)",
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = NoirTextSecondary) },
+                    trailingIcon = if (query.isNotEmpty() || activeFilter != SearchFilter.ALL || activeLang != "All") {
+                        {
+                            IconButton(
+                                onClick = clearSearch,
+                                modifier = Modifier.testTag("search_clear_button"),
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search", tint = NoirTextSecondary)
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("search_input"),
+                )
+                Button(
+                    onClick = {
+                        if (query.isNotBlank() && !AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) {
+                            vm.saveSearch(query.trim())
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.height(64.dp).testTag("search_submit_button"),
+                ) { Text("Go", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+        item {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(SearchFilter.entries) { filter ->
+                    val selected = activeFilter == filter
+                    Surface(
+                        onClick = { activeFilter = filter },
+                        color = if (selected) CrimsonPrimary else NoirSurfaceElevated,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, if (selected) CrimsonPrimary else NoirBorder),
+                        modifier = Modifier.height(48.dp).testTag("search_filter_${filter.name.lowercase()}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) NoirTextPrimary else NoirTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        // All 41 supported languages filter row
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Languages (${SeedCatalog.defaultLanguages.size}) · ${AppSafetyAndLanguageHelper.findLanguageLabel(activeLang)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NoirTextSecondary,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        CategoryPill("All (41)", activeLang == "All") { activeLang = "All" }
+                    }
+                    items(SeedCatalog.defaultLanguages, key = { "slang_${it.code}" }) { lang ->
+                        val label = if (lang.nativeName.isNotBlank() && lang.nativeName != lang.name) {
+                            "${lang.name} · ${lang.nativeName}"
+                        } else {
+                            lang.name
+                        }
+                        Surface(
+                            onClick = { activeLang = lang.code },
+                            color = if (activeLang == lang.code) CrimsonPrimary else NoirSurfaceElevated,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, if (activeLang == lang.code) CrimsonPrimary else NoirBorder),
+                            modifier = Modifier.height(48.dp).testTag("search_lang_${lang.code}"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (activeLang == lang.code) NoirTextPrimary else NoirTextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!musicLoadError.isNullOrBlank() && (activeFilter == SearchFilter.ALL || activeFilter == SearchFilter.MUSIC)) {
+            item {
+                Surface(
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WarningAmber),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_error_banner"),
+                ) {
+                    Text(
+                        text = musicLoadError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+        if (activeFilter == SearchFilter.MUSIC) {
+            item {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_schema_note"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = SearchEngine.SONG_SCHEMA_NOTICE,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { onOpenMusicLibrary(query.trim()) },
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("search_open_music_library_button"),
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open Music Library", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                OutlinedButton(
+                    onClick = { onOpenMusicLibrary(query.trim()) },
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).height(48.dp).testTag("search_music_library_shortcut"),
+                ) {
+                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Browse Music Library (${musicTracks.size} songs)", color = NoirTextPrimary)
+                }
+            }
+        }
+        if (suggestions.isNotEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = if (query.isBlank()) "Suggestions (from existing content)" else "Search Suggestions",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextSecondary,
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(suggestions) { s ->
+                            val icon = when (s.kind) {
+                                SearchSuggestionKind.RECENT -> Icons.Filled.History
+                                SearchSuggestionKind.SONG -> Icons.Filled.MusicNote
+                                SearchSuggestionKind.CREATOR -> Icons.Filled.Person
+                                SearchSuggestionKind.HASHTAG -> Icons.Filled.Tag
+                                SearchSuggestionKind.CATEGORY -> Icons.Filled.Category
+                                SearchSuggestionKind.VIDEO -> Icons.Filled.Search
+                            }
+                            Surface(
+                                onClick = {
+                                    query = s.query
+                                    vm.saveSearch(s.query)
+                                },
+                                color = NoirSurfaceElevated,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, NoirBorder),
+                                modifier = Modifier.height(48.dp).testTag("search_suggestion_${s.kind.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(icon, contentDescription = null, tint = if (s.kind == SearchSuggestionKind.RECENT) NoirTextMuted else CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    Text(s.label, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (results.blockedBySafety) {
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_safety_blocked_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.SearchOff, contentDescription = "Blocked by Safe Search", tint = CrimsonPrimary, modifier = Modifier.size(36.dp))
+                        Text(
+                            text = "Safe Search Filter Active",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = NoirTextPrimary,
+                        )
+                        Text(
+                            text = results.safetyNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                        OutlinedButton(
+                            onClick = clearSearch,
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp).testTag("search_safety_clear_button"),
+                        ) {
+                            Text("Clear Search", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        } else if (results.isEmpty && (query.isNotBlank() || activeLang != "All")) {
+            item {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_no_results_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        IndiaTikTokLogo(
+                            size = IndiaTikTokLogoSize.SMALL,
+                            showBorder = true,
+                        )
+                        Icon(Icons.Filled.SearchOff, contentDescription = "No results found", tint = CrimsonPrimary, modifier = Modifier.size(36.dp))
+                        Text(
+                            text = "No results found",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = NoirTextPrimary,
+                        )
+                        Text(
+                            text = buildString {
+                                append("No matching creators, videos, songs, hashtags, or categories")
+                                if (query.isNotBlank()) append(" for \"${query.trim()}\"")
+                                if (activeLang != "All") append(" in ${AppSafetyAndLanguageHelper.findLanguageLabel(activeLang)}")
+                                append(". Try another keyword, Romanized spelling, or clear filters.")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                        OutlinedButton(
+                            onClick = clearSearch,
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp).testTag("search_empty_clear_button"),
+                        ) {
+                            Text("Clear Search", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        } else {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = buildString {
+                            append("${results.totalCount} results")
+                            if (query.isNotBlank()) append(" for \"${query.trim()}\"")
+                            if (activeFilter != SearchFilter.ALL) append(" in ${activeFilter.label}")
+                            if (activeLang != "All") append(" · ${AppSafetyAndLanguageHelper.findLanguageLabel(activeLang)}")
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = NoirTextSecondary,
+                        modifier = Modifier.testTag("search_results_summary"),
+                    )
+                    if (query.isNotBlank() || activeFilter != SearchFilter.ALL || activeLang != "All") {
+                        TextButton(onClick = clearSearch) {
+                            Text("Clear", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+
+            if (results.songs.isNotEmpty()) {
+                item {
+                    Text(
+                        "Songs (${results.songs.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    )
+                }
+                items(results.songs, key = { "song_${it.id}" }) { song ->
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_song_${song.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary)
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(song.title, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary, maxLines = 1)
+                                Text(
+                                    "${song.singer} · ${song.languageName.ifBlank { song.languageCode }} · ${song.category}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NoirTextSecondary,
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenMusicLibrary(song.title) },
+                                border = BorderStroke(1.dp, NoirBorder),
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("Play", color = NoirTextPrimary, maxLines = 1) }
+                            Button(
+                                onClick = {
+                                    vm.selectMusicForUpload(song)
+                                    onNavigate(AppRoute.UPLOAD, "")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("Use", maxLines = 1) }
+                        }
+                    }
+                }
+            }
+
+            if (results.creators.isNotEmpty()) {
+                item {
+                    Text(
+                        "Creators (${results.creators.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    )
+                }
+                items(results.creators, key = { "creator_${it.username}_${it.userId}" }) { c ->
+                    Surface(
+                        onClick = { onNavigate(AppRoute.CREATOR_PROFILE, c.username) },
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_creator_${c.username}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Filled.Person, contentDescription = null, tint = CrimsonPrimary)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(c.displayName, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                                    if (c.verified) Icon(Icons.Filled.Verified, contentDescription = "Verified", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                }
+                                Text("@${c.username} · ${c.videosCount} videos", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
+                                if (c.bio.isNotBlank()) {
+                                    Text(c.bio, style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (results.categories.isNotEmpty() && (activeFilter == SearchFilter.CATEGORIES || query.isNotBlank())) {
+                item {
+                    Text(
+                        "Categories & Topics (${results.categories.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    )
+                }
+                item {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(results.categories, key = { "cat_${it.category}" }) { cat ->
+                            Surface(
+                                onClick = {
+                                    query = cat.category
+                                    activeFilter = SearchFilter.VIDEOS
+                                    vm.saveSearch(cat.category)
+                                },
+                                color = NoirSurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, NoirBorder),
+                                modifier = Modifier.height(48.dp).testTag("search_category_${cat.category.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Category, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    Text("${cat.category} (${cat.videosCount})", style = MaterialTheme.typography.labelMedium, color = NoirTextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (results.hashtags.isNotEmpty() && (activeFilter == SearchFilter.HASHTAGS || query.isNotBlank())) {
+                item {
+                    Text(
+                        "Hashtags (${results.hashtags.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    )
+                }
+                item {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(results.hashtags, key = { "tag_${it.tag}" }) { tag ->
+                            Surface(
+                                onClick = { onNavigate(AppRoute.HASHTAG_DETAIL, tag.tag) },
+                                color = NoirSurfaceElevated,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, NoirBorder),
+                                modifier = Modifier.height(48.dp).testTag("search_hashtag_${tag.tag}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Tag, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    Text("#${tag.tag} (${tag.videosCount})", style = MaterialTheme.typography.labelMedium, color = NoirTextPrimary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (results.videos.isNotEmpty()) {
+                item {
+                    Text(
+                        "Videos (${results.videos.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
+                    )
+                }
+                items(results.videos, key = { "video_${it.id}" }) { v ->
+                    Surface(
+                        onClick = { onNavigate(AppRoute.WATCH, v.id) },
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_video_${v.id}"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "${v.creatorDisplayName.ifBlank { v.creatorUsername }} (@${v.creatorUsername})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = CrimsonPrimary,
+                                )
+                                Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary, maxLines = 2)
+                                Text(
+                                    "${formatCount(v.viewsCount)} views · ${v.category} · ${v.languageCode}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NoirTextMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WatchVideoScreen(
+    vm: AppViewModel,
+    videoId: String,
+    onNavigate: (AppRoute, String) -> Unit,
+) {
+    val videos by vm.feedVideos.collectAsState()
+    val inFeed = remember(videos, videoId) {
+        if (videoId.isBlank()) videos.firstOrNull() ?: SeedCatalog.licensedPreviewVideos.first()
+        else videos.firstOrNull { it.id == videoId }
+    }
+    var resolvedVideo by remember(videoId) { mutableStateOf(inFeed) }
+    var isResolving by remember(videoId) { mutableStateOf(videoId.isNotBlank() && inFeed == null) }
+
+    LaunchedEffect(videoId, inFeed) {
+        if (inFeed != null) {
+            resolvedVideo = inFeed
+            isResolving = false
+        } else if (videoId.isNotBlank()) {
+            isResolving = true
+            resolvedVideo = vm.resolveVideoById(videoId)
+            isResolving = false
+        }
+    }
+
+    val video = resolvedVideo
+    if (isResolving) {
+        IndiaTikTokLoadingView(message = "Opening shared video…")
+        return
+    }
+
+    if (video == null) {
+        Box(
+            modifier = Modifier.fillMaxSize().background(NoirBackground).padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 460.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    IndiaTikTokLogo(
+                        size = IndiaTikTokLogoSize.MEDIUM,
+                        showBorder = true,
+                        testTag = "watch_unavailable_logo",
+                    )
+                    Text("Video Unavailable", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
+                    Text(
+                        "The shared video ID ($videoId) could not be found, is still pending Owner approval, or has been removed.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NoirTextSecondary,
+                    )
+                    Button(
+                        onClick = { onNavigate(AppRoute.HOME, "") },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                        modifier = Modifier.height(48.dp),
+                    ) { Text("Back to Feed") }
+                }
+            }
+        }
+        return
+    }
+
+    val url = com.example.ui.util.MediaDownloader.buildShareUrl(video.id)
+    val deepLink = com.example.ui.util.MediaDownloader.buildAppDeepLink(video.id)
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(NoirBackground),
+        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        item {
+            // ~30% wider equally centered preview (750dp -> 975dp); height strictly unchanged (605dp / 675dp)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                val previewHeight = if (maxWidth >= 600.dp) 675.dp else 605.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 975.dp)
+                        .height(previewHeight),
+                ) {
+                    VerticalFeedScreen(
+                        vm = vm,
+                        videos = listOf(video),
+                        onNavigate = onNavigate,
+                        initialVideoId = video.id,
+                    )
+                }
+            }
+        }
+        item {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 975.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    QrCodeView(payload = url, size = 104.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Unique Share Link", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                        Text(url, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary)
+                        Text("App Deep Link: $deepLink", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                        Text("Opens this exact video inside KABRAZO with likes, comments & creator intact.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(url))
+                                vm.showFeedbackMessage("Copied share link: $url")
+                            },
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.padding(top = 4.dp).height(48.dp).testTag("watch_copy_share_link"),
+                        ) {
+                            Text("Copy Share Link", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun NoirInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    labelText: String? = null,
+    placeholderText: String? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    textSizeSp: Int = 18,
+) {
+    val lineHeightSp = textSizeSp + 8
+    val fieldMinHeight = if (minLines >= 3) 144.dp else if (minLines == 2) 104.dp else if (textSizeSp >= 20) 68.dp else 64.dp
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = labelText?.let {
+            {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                    ),
+                )
+            }
+        },
+        placeholder = placeholderText?.let {
+            {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = (textSizeSp - 1).sp,
+                        lineHeight = (lineHeightSp - 2).sp,
+                    ),
+                )
+            }
+        },
+        leadingIcon = leadingIcon,
+        trailingIcon = trailingIcon,
+        singleLine = singleLine,
+        minLines = minLines,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(
+            fontSize = textSizeSp.sp,
+            lineHeight = lineHeightSp.sp,
+            color = NoirTextPrimary,
+        ),
+        colors = noirFieldColors(),
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier.heightIn(min = fieldMinHeight),
+    )
+}
+
+@Composable
+fun noirFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedBorderColor = CrimsonPrimary,
+    unfocusedBorderColor = NoirBorder,
+    focusedTextColor = NoirTextPrimary,
+    unfocusedTextColor = NoirTextPrimary,
+    focusedContainerColor = NoirSurfaceElevated,
+    unfocusedContainerColor = NoirSurface,
+    cursorColor = CrimsonPrimary,
+    focusedPlaceholderColor = NoirTextSecondary,
+    unfocusedPlaceholderColor = NoirTextSecondary,
+    focusedLabelColor = CrimsonPrimary,
+    unfocusedLabelColor = NoirTextSecondary,
+)

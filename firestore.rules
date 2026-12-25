@@ -117,6 +117,7 @@ service cloud.firestore {
         && (!('musicId' in data) || (data.musicId is string && data.musicId.size() <= 128))
         && (!('songTitle' in data) || (data.songTitle is string && data.songTitle.size() <= 120))
         && (!('singerName' in data) || (data.singerName is string && data.singerName.size() <= 100))
+        && (!('musicPreviewUrl' in data) || (data.musicPreviewUrl is string && data.musicPreviewUrl.size() <= 1000))
         && (!('posterKey' in data) || (data.posterKey is string && data.posterKey.size() <= 64))
         && data.languageCode is string && data.languageCode.size() <= 16
         && data.category is string && data.category.size() <= 40
@@ -604,7 +605,7 @@ service cloud.firestore {
         && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 60))
         && (incoming().status in ['draft', 'pending'] || isOwnerAccount())
         && incoming().keys().hasAll(['userId', 'creatorUsername', 'caption', 'languageCode', 'category', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
+        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(videoId) && isSignedIn() && isValidVideo(incoming())
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt

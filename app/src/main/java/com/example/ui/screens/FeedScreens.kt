@@ -195,7 +195,11 @@ fun VerticalFeedScreen(
                 saved = video.id in savedIds,
                 following = video.userId in followedIds,
                 soundEnabled = soundEnabled,
-                attachedAudioUrl = MusicPreviewPlayer.resolveAudioUrl(video.musicId, musicTracks),
+                attachedAudioUrl = MusicPreviewPlayer.resolveAudioUrl(
+                    musicId = video.musicId,
+                    tracks = musicTracks,
+                    directPreviewUrl = video.musicPreviewUrl,
+                ),
                 isFullScreen = isFullScreen,
                 autoScrollEnabled = autoScrollEnabled,
                 canAutoAdvance = page < safeVideos.lastIndex || hasMorePages,
@@ -700,6 +704,7 @@ fun SearchScreen(
     val hashtagDocs by vm.hashtags.collectAsState()
     val history by vm.searchHistory.collectAsState()
     val musicTracks by vm.musicTracks.collectAsState()
+    val onlineMusicState by vm.onlineMusicSearchState.collectAsState()
     val musicLoadError by vm.musicLoadError.collectAsState()
     val flaggedAdultIds by vm.flaggedAdultVideoIds.collectAsState()
 
@@ -707,33 +712,35 @@ fun SearchScreen(
     var activeFilter by remember { mutableStateOf(SearchFilter.ALL) }
     var activeLang by remember { mutableStateOf("All") }
 
+    val activeOnlineSongs = (onlineMusicState as? com.example.data.MusicSearchUiState.Success)?.tracks.orEmpty()
+
     val searchVideos = remember(videos) {
         val coveredLangs = videos.map { it.languageCode.lowercase() }.toSet()
         val extras = SeedCatalog.allLanguagePreviewVideos.filter { it.languageCode.lowercase() !in coveredLangs }
         (videos + extras).distinctBy { it.id }
     }
 
-    val results = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, query, activeFilter, activeLang) {
+    val results = remember(searchVideos, profiles, hashtagDocs, activeOnlineSongs, flaggedAdultIds, query, activeFilter, activeLang) {
         SearchEngine.search(
             rawQuery = query,
             videos = searchVideos,
             profiles = profiles,
             hashtagDocs = hashtagDocs,
             filter = activeFilter,
-            musicTracks = musicTracks,
+            musicTracks = activeOnlineSongs,
             languageFilter = activeLang,
             blockedVideoIds = flaggedAdultIds,
         )
     }
 
-    val suggestions = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, history, query) {
+    val suggestions = remember(searchVideos, profiles, hashtagDocs, activeOnlineSongs, flaggedAdultIds, history, query) {
         SearchEngine.buildSuggestions(
             rawQuery = query,
             videos = searchVideos,
             profiles = profiles,
             hashtagDocs = hashtagDocs,
             recentHistory = history,
-            musicTracks = musicTracks,
+            musicTracks = activeOnlineSongs,
             blockedVideoIds = flaggedAdultIds,
         )
     }
@@ -742,6 +749,7 @@ fun SearchScreen(
         query = ""
         activeFilter = SearchFilter.ALL
         activeLang = "All"
+        vm.clearOnlineMusicSearch()
     }
 
     LazyColumn(
@@ -769,8 +777,11 @@ fun SearchScreen(
             ) {
                 NoirInputField(
                     value = query,
-                    onValueChange = { query = it },
-                    placeholderText = "Search creators, @user, songs, videos, #tags (41 languages)",
+                    onValueChange = { next ->
+                        query = next
+                        vm.searchOnlineMusic(next)
+                    },
+                    placeholderText = "Search creators, @user, songs, videos, #tags",
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = NoirTextSecondary) },
                     trailingIcon = if (query.isNotEmpty() || activeFilter != SearchFilter.ALL || activeLang != "All") {
                         {
@@ -1011,6 +1022,48 @@ fun SearchScreen(
                         ) {
                             Text("Clear Search", color = CrimsonPrimary)
                         }
+                    }
+                }
+            }
+        } else if (activeFilter == SearchFilter.MUSIC && onlineMusicState is com.example.data.MusicSearchUiState.Loading) {
+            val loadingMusic = onlineMusicState as com.example.data.MusicSearchUiState.Loading
+            item {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_loading"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("Searching iTunes online for \"${loadingMusic.query}\"…", color = NoirTextSecondary)
+                    }
+                }
+            }
+        } else if (activeFilter == SearchFilter.MUSIC && onlineMusicState is com.example.data.MusicSearchUiState.Error) {
+            val errMusic = onlineMusicState as com.example.data.MusicSearchUiState.Error
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_error"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Online music search error", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
+                        Text(errMusic.message, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        OutlinedButton(
+                            onClick = { vm.searchOnlineMusic(query, immediate = true) },
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp),
+                        ) { Text("Retry", color = CrimsonPrimary) }
                     }
                 }
             }

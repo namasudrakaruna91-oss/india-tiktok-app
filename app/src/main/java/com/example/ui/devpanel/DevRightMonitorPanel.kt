@@ -494,7 +494,7 @@ fun DevRightMonitorPanel(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "Choose format to save into Downloads/IndiaTikTok (and share instantly via FileProvider):",
+                        "Choose format to save into Downloads/KABRAZO (and share instantly via FileProvider):",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextSecondary,
                     )

@@ -149,7 +149,7 @@ fun SoundToggle(
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = if (soundEnabled) "ON" else "OFF",
+                text = if (soundEnabled) "UNMUTE" else "MUTE",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = NoirTextPrimary,
             )
@@ -177,12 +177,12 @@ fun AutoScrollToggle(
         ) {
             Icon(
                 imageVector = if (autoScrollEnabled) Icons.Filled.SkipNext else Icons.Filled.Repeat,
-                contentDescription = if (autoScrollEnabled) "Auto-scroll enabled" else "Auto-scroll disabled, looping video",
+                contentDescription = if (autoScrollEnabled) "Auto-scroll ON" else "Auto-scroll OFF",
                 tint = if (autoScrollEnabled) CrimsonPrimary else NoirTextPrimary,
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = if (autoScrollEnabled) "AUTO" else "LOOP",
+                text = if (autoScrollEnabled) "ON" else "OFF",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = NoirTextPrimary,
             )
@@ -206,7 +206,7 @@ private fun RailActionButton(
         color = Color.Transparent,
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
-            .widthIn(min = 52.dp)
+            .widthIn(min = 58.dp)
             .height(48.dp)
             .testTag(testTag),
     ) {
@@ -763,7 +763,7 @@ fun VerticalVideoPlayer(
             }
         }
 
-        // Official INDIA TIKTOK subtle feed badge (hidden when error banner occupies the slot)
+        // Official KABRAZO subtle feed badge (hidden when error banner occupies the slot)
         if (videoError == null) {
             Surface(
                 color = Color(0x8809090A),
@@ -833,48 +833,8 @@ fun VerticalVideoPlayer(
             }
         }
 
-        // Top-right sound toggle + Auto-Scroll toggle + Full Screen button
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 64.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AutoScrollToggle(
-                autoScrollEnabled = autoScrollEnabled,
-                onToggle = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleAutoScroll()
-                },
-            )
-            SoundToggle(
-                soundEnabled = soundEnabled,
-                onToggle = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleSound()
-                },
-            )
-            Surface(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleFullScreen()
-                },
-                color = Color(0x9909090A),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, Color(0x44FFFFFF)),
-                modifier = Modifier.size(48.dp).testTag("fullscreen_toggle"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                        contentDescription = if (isFullScreen) "Exit full screen" else "Full screen",
-                        tint = NoirTextPrimary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-            }
-        }
+        // Auto-scroll and Sound buttons have been moved into the right-side video action column
+        // so the top-right corner stays completely clear for Search only.
 
         // Responsive bottom overlay: caption area + minimal 1.dp spacing + vertically aligned right controls
         BoxWithConstraints(
@@ -1093,6 +1053,39 @@ fun VerticalVideoPlayer(
 
                     VideoShareButton(sharesCount = video.sharesCount, onClick = onOpenShare)
                     VideoDownloadButton(downloadAllowed = video.downloadAllowed, onClick = onDownload)
+                    RailActionButton(
+                        icon = if (autoScrollEnabled) Icons.Filled.SkipNext else Icons.Filled.Repeat,
+                        contentDescription = if (autoScrollEnabled) "Auto-scroll ON" else "Auto-scroll OFF",
+                        label = if (autoScrollEnabled) "ON" else "OFF",
+                        tint = if (autoScrollEnabled) CrimsonPrimary else NoirTextPrimary,
+                        testTag = "auto_scroll_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleAutoScroll()
+                        },
+                    )
+                    RailActionButton(
+                        icon = if (soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = stringResource(if (soundEnabled) R.string.cd_sound_on else R.string.cd_sound_off),
+                        label = if (soundEnabled) "UNMUTE" else "MUTE",
+                        tint = if (soundEnabled) CrimsonPrimary else NoirTextPrimary,
+                        testTag = "sound_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleSound()
+                        },
+                    )
+                    RailActionButton(
+                        icon = if (isFullScreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        contentDescription = if (isFullScreen) "Exit full screen" else "Full screen",
+                        label = if (isFullScreen) "Exit" else "Full",
+                        tint = NoirTextPrimary,
+                        testTag = "fullscreen_toggle",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleFullScreen()
+                        },
+                    )
                     IconButton(onClick = onReport, modifier = Modifier.testTag("report_button_${video.id}")) {
                         Icon(
                             imageVector = Icons.Filled.Flag,

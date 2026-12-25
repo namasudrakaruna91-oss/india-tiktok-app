@@ -1,0 +1,135 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Global safety net: default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwnerAccount() {
+      return isSignedIn()
+        && request.auth.token.email == 'namasudrakaruna2@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName is string
+        && fileName.size() >= 1
+        && fileName.size() <= 200
+        && fileName.matches('^[a-zA-Z0-9._\\-]+$')
+        && !fileName.matches('.*\\.\\..*');
+    }
+
+    function isValidVideoUpload() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 104857600 // 100 MB max (protects free-tier usage limits)
+        && request.resource.contentType.matches('video/.*');
+    }
+
+    function isValidImageUpload(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    function isValidAudioUpload(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= maxBytes
+        && request.resource.contentType.matches('audio/.*');
+    }
+
+    // Creator videos: signed-in users can read individual files (get) for playback/sharing,
+    // only the uploader (or Owner) can list the folder, ONLY the uploader can create/modify,
+    // and ONLY the uploader (or Owner) can delete. No user can modify/delete another user's video.
+    match /videos/{userId}/{fileName} {
+      allow get: if isSignedIn() && isValidId(userId) && isSafeFileName(fileName);
+      allow list: if isSignedIn() && isValidId(userId)
+        && (request.auth.uid == userId || isOwnerAccount());
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isSafeFileName(fileName)
+        && isValidVideoUpload();
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && isSafeFileName(fileName)
+        && (request.auth.uid == userId || isOwnerAccount());
+    }
+
+    // Creator photos & custom thumbnails: max 10 MB; strict ownership on write/modify/delete.
+    match /images/{userId}/{fileName} {
+      allow get: if isSignedIn() && isValidId(userId) && isSafeFileName(fileName);
+      allow list: if isSignedIn() && isValidId(userId)
+        && (request.auth.uid == userId || isOwnerAccount());
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isSafeFileName(fileName)
+        && isValidImageUpload(10485760);
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && isSafeFileName(fileName)
+        && (request.auth.uid == userId || isOwnerAccount());
+    }
+
+    // User profile avatars: max 5 MB; strict ownership on write/modify/delete.
+    match /avatars/{userId}/{fileName} {
+      allow get: if isSignedIn() && isValidId(userId) && isSafeFileName(fileName);
+      allow list: if isSignedIn() && isValidId(userId)
+        && (request.auth.uid == userId || isOwnerAccount());
+      allow create, update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isSafeFileName(fileName)
+        && isValidImageUpload(5242880);
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && isSafeFileName(fileName)
+        && (request.auth.uid == userId || isOwnerAccount());
+    }
+
+    // Owner-only ad videos, promo videos, images, and banners (never writable by regular users)
+    match /owner_media/{fileName} {
+      allow get, list: if isOwnerAccount() && isSafeFileName(fileName);
+      allow create, update: if isOwnerAccount()
+        && isSafeFileName(fileName)
+        && (isValidVideoUpload() || isValidImageUpload(10485760));
+      allow delete: if isOwnerAccount() && isSafeFileName(fileName);
+    }
+
+    // Music Library audio files (max 20 MB): signed-in users can preview/stream; ONLY Owner can manage.
+    match /music_audio/{fileName} {
+      allow get: if isSignedIn() && isSafeFileName(fileName);
+      allow list: if isOwnerAccount();
+      allow create, update: if isOwnerAccount()
+        && isSafeFileName(fileName)
+        && isValidAudioUpload(20971520);
+      allow delete: if isOwnerAccount() && isSafeFileName(fileName);
+    }
+
+    // Music Library cover art (max 10 MB): signed-in users can view; ONLY Owner can manage.
+    match /music_covers/{fileName} {
+      allow get: if isSignedIn() && isSafeFileName(fileName);
+      allow list: if isOwnerAccount();
+      allow create, update: if isOwnerAccount()
+        && isSafeFileName(fileName)
+        && isValidImageUpload(10485760);
+      allow delete: if isOwnerAccount() && isSafeFileName(fileName);
+    }
+  }
+}

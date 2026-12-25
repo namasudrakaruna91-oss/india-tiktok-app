@@ -525,7 +525,7 @@ private fun AuthenticatedShell(
                                     onOpenDevPanel = if (isPermittedDeveloper) { { showDeveloperPanel = true } } else null,
                                     onSignOut = onSignOut,
                                 )
-                                AppRoute.UPLOAD -> UploadVideoScreen(vm) { navigate(AppRoute.PROFILE) }
+                                AppRoute.UPLOAD -> UploadVideoScreen(vm) { navigate(AppRoute.HOME) }
                                 AppRoute.NOTIFICATIONS -> NotificationsScreen(vm)
                                 AppRoute.SETTINGS -> SettingsScreen(vm, ::navigate, onSignOut)
                                 AppRoute.SETUP -> SetupProfileScreen(vm) { navigate(AppRoute.PROFILE) }

@@ -64,6 +64,7 @@ data class VideoRecord(
     val musicId: String = "",
     val songTitle: String = "",
     val singerName: String = "",
+    val musicPreviewUrl: String = "",
     val posterKey: String = "mumbai",
     val languageCode: String = "en-IN",
     val category: String = "Entertainment",

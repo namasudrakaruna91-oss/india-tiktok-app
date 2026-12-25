@@ -2,7 +2,6 @@ package com.example
 
 import com.example.data.MusicTrackRecord
 import com.example.data.OwnerSystemPolicies
-import com.example.data.SeedCatalog
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.VideoFingerprint
 import com.example.ui.util.VideoFingerprintHelper
@@ -150,11 +149,18 @@ class CopyrightAndOwnerSwitchTest {
     }
 
     @Test
-    fun resolveAudioUrlUsesCatalogThenFallbackSampleTracks() {
+    fun resolveAudioUrlUsesDirectPreviewOrCatalogWithoutOfflineFallback() {
         val custom = MusicTrackRecord(id = "custom_1", title = "T", singer = "S", audioUrl = "https://example.com/a.mp3")
+        assertEquals(
+            "https://audio-ssl.itunes.apple.com/direct.m4a",
+            MusicPreviewPlayer.resolveAudioUrl(
+                musicId = "custom_1",
+                tracks = listOf(custom),
+                directPreviewUrl = "https://audio-ssl.itunes.apple.com/direct.m4a",
+            ),
+        )
         assertEquals("https://example.com/a.mp3", MusicPreviewPlayer.resolveAudioUrl("custom_1", listOf(custom)))
-        val fallback = SeedCatalog.defaultFallbackMusicTracks.first()
-        assertEquals(fallback.audioUrl, MusicPreviewPlayer.resolveAudioUrl(fallback.id, emptyList()))
+        assertEquals("", MusicPreviewPlayer.resolveAudioUrl("track_hindi_1", emptyList()))
         assertEquals("", MusicPreviewPlayer.resolveAudioUrl("unknown_id", emptyList()))
     }
 

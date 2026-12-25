@@ -473,7 +473,7 @@ object AuditReportExporter {
         missingSystems: List<MissingSystemItem>,
     ): Result<AuditExportResult> = runCatching {
         val stamp = timestampFile()
-        val fileName = "indiatiktok_audit_$stamp.${format.extension}"
+        val fileName = "kabrazo_audit_$stamp.${format.extension}"
         val bytes: ByteArray = when (format) {
             AuditReportFormat.PDF -> buildPdfBytes(items, missingSystems)
             AuditReportFormat.CSV -> buildCsv(items, missingSystems).toByteArray(Charsets.UTF_8)
@@ -496,7 +496,7 @@ object AuditReportExporter {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                     put(MediaStore.Downloads.MIME_TYPE, format.mimeType)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/IndiaTikTok")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/KABRAZO")
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
                 val resolver = context.contentResolver
@@ -506,7 +506,7 @@ object AuditReportExporter {
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(destUri, values, null, null)
-                    savedLocation = "Downloads/IndiaTikTok/$fileName"
+                    savedLocation = "Downloads/KABRAZO/$fileName"
                 }
             }
         }

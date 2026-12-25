@@ -22,6 +22,8 @@ import com.example.data.IndiaTikTokRepository
 import com.example.data.LanguageRecord
 import com.example.data.MonetizationApplicationRecord
 import com.example.data.MonetizationMilestoneRecord
+import com.example.data.ItunesMusicSearchService
+import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
 import com.example.data.NotificationRecord
 import com.example.data.OwnerControlConfigRecord
@@ -53,6 +55,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -368,27 +371,50 @@ class AppViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultMilestones)
 
-    // Music Library: shows Firestore MusicTracks first and fills any uncovered languages among the
-    // 41 supported languages with built-in offline sample previews while surfacing real errors.
+    // Online Music Search via free iTunes Search API (no built-in offline song list).
+    private val itunesMusicSearch = ItunesMusicSearchService()
+    private var onlineMusicSearchJob: Job? = null
+    private val _onlineMusicSearchState = MutableStateFlow<MusicSearchUiState>(MusicSearchUiState.Idle)
+    val onlineMusicSearchState: StateFlow<MusicSearchUiState> = _onlineMusicSearchState.asStateFlow()
+
+    fun searchOnlineMusic(rawQuery: String, immediate: Boolean = false) {
+        val clean = rawQuery.trim()
+        onlineMusicSearchJob?.cancel()
+        if (clean.isEmpty()) {
+            _onlineMusicSearchState.value = MusicSearchUiState.Idle
+            return
+        }
+        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(clean)) {
+            _onlineMusicSearchState.value = MusicSearchUiState.Error(
+                query = clean,
+                message = AppSafetyAndLanguageHelper.SAFETY_BLOCK_MESSAGE,
+            )
+            return
+        }
+        onlineMusicSearchJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(400L)
+            }
+            _onlineMusicSearchState.value = MusicSearchUiState.Loading(clean)
+            _onlineMusicSearchState.value = itunesMusicSearch.search(clean)
+        }
+    }
+
+    fun clearOnlineMusicSearch() {
+        onlineMusicSearchJob?.cancel()
+        _onlineMusicSearchState.value = MusicSearchUiState.Idle
+    }
+
+    // Remote MusicTracks stream preserved solely for Owner management / already-saved video audio lookup.
+    // Never falls back to an offline built-in song library.
     val musicLibraryState: StateFlow<MusicLibrarySnapshot> =
         repository.observeMusicTracks(activeOnly = true)
             .map { remote ->
-                val remoteLangs = remote.map { it.languageCode.lowercase() }.toSet()
-                val supplemental = SeedCatalog.allLanguageSampleMusicTracks
-                    .filter { it.languageCode.lowercase() !in remoteLangs }
-                if (remote.isNotEmpty()) {
-                    MusicLibrarySnapshot(
-                        tracks = remote + supplemental,
-                        errorMessage = null,
-                        usingFallback = false,
-                    )
-                } else {
-                    MusicLibrarySnapshot(
-                        tracks = SeedCatalog.allLanguageSampleMusicTracks,
-                        errorMessage = "Firestore MusicTracks collection has 0 active tracks. Showing built-in sample tracks for all 41 languages.",
-                        usingFallback = true,
-                    )
-                }
+                MusicLibrarySnapshot(
+                    tracks = remote,
+                    errorMessage = null,
+                    usingFallback = false,
+                )
             }
             .catch { error ->
                 val fsErr = generateSequence(error) { it.cause }
@@ -397,9 +423,9 @@ class AppViewModel(
                 if (fsErr == null && error is CancellationException) throw error
                 emit(
                     MusicLibrarySnapshot(
-                        tracks = SeedCatalog.allLanguageSampleMusicTracks,
-                        errorMessage = "${formatMusicLoadError(error)} Showing built-in sample tracks for all 41 languages.",
-                        usingFallback = true,
+                        tracks = emptyList(),
+                        errorMessage = formatMusicLoadError(error),
+                        usingFallback = false,
                     )
                 )
             }
@@ -407,17 +433,17 @@ class AppViewModel(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5000L),
                 MusicLibrarySnapshot(
-                    tracks = SeedCatalog.allLanguageSampleMusicTracks,
+                    tracks = emptyList(),
                     errorMessage = null,
-                    usingFallback = true,
+                    usingFallback = false,
                     isLoading = true,
                 ),
             )
 
     val musicTracks: StateFlow<List<MusicTrackRecord>> =
         musicLibraryState
-            .map { it.tracks.ifEmpty { SeedCatalog.allLanguageSampleMusicTracks } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.allLanguageSampleMusicTracks)
+            .map { it.tracks }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val musicLoadError: StateFlow<String?> =
         musicLibraryState
@@ -427,7 +453,7 @@ class AppViewModel(
     val usingFallbackMusic: StateFlow<Boolean> =
         musicLibraryState
             .map { it.usingFallback }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     val musicLibraryLoading: StateFlow<Boolean> =
         musicLibraryState
@@ -948,14 +974,22 @@ class AppViewModel(
         musicId: String = _selectedMusicForUpload.value?.id.orEmpty(),
         songTitle: String = _selectedMusicForUpload.value?.title.orEmpty(),
         singerName: String = _selectedMusicForUpload.value?.singer.orEmpty(),
+        musicPreviewUrl: String = _selectedMusicForUpload.value?.audioUrl.orEmpty(),
         fileName: String = "",
         context: Context? = null,
     ) {
         if (_uploadState.value is UploadState.Uploading) {
             return
         }
+        if (currentUserId.isBlank()) {
+            val msg = "Stage: Authentication\nPlease sign in with Google before uploading."
+            _uploadState.value = UploadState.Error(msg)
+            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
+            showToast("Sign in required before uploading.")
+            return
+        }
         if (!ownerControlConfig.value.videoUploadsEnabled && !isVerifiedOwner) {
-            val msg = "Video uploads are currently paused by the Owner."
+            val msg = "Stage: Policy Check\nVideo uploads are currently paused by the Owner."
             _uploadState.value = UploadState.Error(msg)
             _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg")
             showToast(msg)
@@ -966,7 +1000,8 @@ class AppViewModel(
             val durErr = com.example.data.FirebaseStorageHelper.validateVideoDuration(durationSec)
                 .exceptionOrNull()?.localizedMessage
             if (durErr != null) {
-                _uploadState.value = UploadState.Error(durErr)
+                val msg = "Stage: Video Validation\n$durErr"
+                _uploadState.value = UploadState.Error(msg)
                 _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $durErr")
                 showToast(durErr)
                 return
@@ -976,7 +1011,7 @@ class AppViewModel(
         val label = if (isPhoto) "photo" else "video"
         _uploadState.value = UploadState.Uploading(
             progress = 0f,
-            stage = "Preparing $label upload…",
+            stage = "Verifying $label file and authentication…",
             bytesTransferred = 0L,
             totalBytes = sizeBytes.coerceAtLeast(0L),
         )
@@ -1003,6 +1038,7 @@ class AppViewModel(
                     musicId = musicId,
                     songTitle = songTitle,
                     singerName = singerName,
+                    musicPreviewUrl = musicPreviewUrl,
                     onProgress = { progress, stage ->
                         _uploadState.value = UploadState.Uploading(progress = progress, stage = stage)
                     },
@@ -1031,8 +1067,8 @@ class AppViewModel(
                     )
                     val statusText = when {
                         outcome.copyrightFlagged -> "Copyright Claim - Under Review · ID: ${outcome.videoId}"
-                        outcome.storageSynced -> "Uploaded & synced to cloud (pending) · ID: ${outcome.videoId}"
-                        else -> "Saved locally — NOT synced to cloud (pending) · ID: ${outcome.videoId}"
+                        outcome.storageSynced -> "Upload successful · pending Owner approval · ID: ${outcome.videoId}"
+                        else -> "Saved metadata only — NOT uploaded to cloud (pending) · ID: ${outcome.videoId}"
                     }
                     _videoTelemetry.value = _videoTelemetry.value.copy(
                         uploadedThisSession = outcome.storageSynced,
@@ -1041,8 +1077,8 @@ class AppViewModel(
                     showToast(
                         when {
                             outcome.copyrightFlagged -> "Copyright Claim - Under Review. Video is NOT public."
-                            outcome.storageSynced -> "Uploaded & synced to cloud (pending Owner approval)"
-                            else -> "Saved metadata only — NOT uploaded to cloud. Check Storage bucket or limits."
+                            outcome.storageSynced -> "Upload successful"
+                            else -> "Saved metadata only — NOT uploaded to cloud."
                         }
                     )
                 } else {

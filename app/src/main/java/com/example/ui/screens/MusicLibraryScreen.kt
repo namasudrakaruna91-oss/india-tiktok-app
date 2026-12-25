@@ -48,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,8 +66,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.FirebaseStorageHelper
+import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
-import com.example.data.SeedCatalog
 import com.example.ui.components.IndiaTikTokLogo
 import com.example.ui.components.IndiaTikTokLogoHeader
 import com.example.ui.components.IndiaTikTokLogoSize
@@ -128,10 +129,7 @@ fun MusicLibraryScreen(
     initialQuery: String = "",
     pickerMode: Boolean = false,
 ) {
-    val tracks by vm.musicTracks.collectAsState()
-    val musicLoadError by vm.musicLoadError.collectAsState()
-    val usingFallbackMusic by vm.usingFallbackMusic.collectAsState()
-    val isLoadingMusic by vm.musicLibraryLoading.collectAsState()
+    val searchState by vm.onlineMusicSearchState.collectAsState()
     val ownerConfig by vm.ownerControlConfig.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
@@ -144,11 +142,11 @@ fun MusicLibraryScreen(
     }
 
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
-    var activeLang by remember { mutableStateOf("All") }
-    var activeCategory by remember { mutableStateOf("All") }
 
-    val filtered = remember(tracks, query, activeLang, activeCategory) {
-        filterMusicTracks(tracks, query, activeLang, activeCategory)
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            vm.searchOnlineMusic(initialQuery, immediate = true)
+        }
     }
 
     Column(
@@ -157,7 +155,7 @@ fun MusicLibraryScreen(
             .background(NoirBackground),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Header bar with Back arrow + official INDIA TIKTOK logo
+        // Header bar with Back arrow + official KABRAZO logo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -175,13 +173,13 @@ fun MusicLibraryScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back from Music Library",
+                    contentDescription = "Back from Music Search",
                     tint = NoirTextPrimary,
                 )
             }
             IndiaTikTokLogoHeader(
-                title = if (pickerMode) "Select Song for Upload" else "Music Library",
-                subtitle = "Authorized & licensed tracks · Assamese, Hindi, English & Indian languages",
+                title = if (pickerMode) "Search Online Song" else "Online Music Search",
+                subtitle = "Live previews via iTunes Search API · Tap any song to preview",
                 logoSize = IndiaTikTokLogoSize.SMALL,
                 modifier = Modifier.weight(1f),
             )
@@ -204,21 +202,29 @@ fun MusicLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(Icons.Filled.LibraryMusic, contentDescription = "Music Library paused", tint = NoirTextMuted, modifier = Modifier.size(36.dp))
-                        Text("Music Library is currently OFF", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
-                        Text("The Owner has temporarily paused the Music Library. Existing songs are safely preserved.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                        Text("Music Search is currently OFF", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                        Text("The Owner has temporarily paused music search. Existing videos are safely preserved.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
                     }
                 }
             }
         } else {
-            MusicLibraryContent(
-                tracks = filtered,
-                totalLibraryCount = tracks.size,
+            OnlineMusicSearchContent(
+                searchState = searchState,
                 query = query,
-                onQueryChange = { query = it },
-                activeLang = activeLang,
-                onLangChange = { activeLang = it },
-                activeCategory = activeCategory,
-                onCategoryChange = { activeCategory = it },
+                onQueryChange = { next ->
+                    query = next
+                    player.stop()
+                    vm.searchOnlineMusic(next)
+                },
+                onRetry = {
+                    player.stop()
+                    vm.searchOnlineMusic(query, immediate = true)
+                },
+                onClear = {
+                    query = ""
+                    player.stop()
+                    vm.clearOnlineMusicSearch()
+                },
                 playback = playback,
                 selectedTrackId = selectedForUpload?.id.orEmpty(),
                 isVerifiedOwner = vm.isVerifiedOwner,
@@ -236,9 +242,6 @@ fun MusicLibraryScreen(
                         action()
                     }
                 },
-                loadError = musicLoadError,
-                usingFallback = usingFallbackMusic,
-                isLoading = isLoadingMusic,
                 modifier = Modifier.weight(1f).widthIn(max = 988.dp),
             )
         }
@@ -252,10 +255,7 @@ fun MusicPickerSheet(
     onDismiss: () -> Unit,
     onSelectTrack: (MusicTrackRecord) -> Unit,
 ) {
-    val tracks by vm.musicTracks.collectAsState()
-    val musicLoadError by vm.musicLoadError.collectAsState()
-    val usingFallbackMusic by vm.usingFallbackMusic.collectAsState()
-    val isLoadingMusic by vm.musicLibraryLoading.collectAsState()
+    val searchState by vm.onlineMusicSearchState.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -267,13 +267,6 @@ fun MusicPickerSheet(
     }
 
     var query by remember { mutableStateOf("") }
-    var activeLang by remember { mutableStateOf("All") }
-    var activeCategory by remember { mutableStateOf("All") }
-
-    val filtered = remember(tracks, query, activeLang, activeCategory) {
-        filterMusicTracks(tracks, query, activeLang, activeCategory)
-    }
-
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -303,9 +296,9 @@ fun MusicPickerSheet(
                 ) {
                     IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
                     Column {
-                        Text("Pick Music (Free)", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                        Text("Pick Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
                         Text(
-                            "Preview & attach an authorized song to your upload",
+                            "Search iTunes live, preview audio & attach to your upload",
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
                         )
@@ -315,15 +308,23 @@ fun MusicPickerSheet(
                     Icon(Icons.Filled.Close, contentDescription = "Close music picker", tint = NoirTextSecondary)
                 }
             }
-            MusicLibraryContent(
-                tracks = filtered,
-                totalLibraryCount = tracks.size,
+            OnlineMusicSearchContent(
+                searchState = searchState,
                 query = query,
-                onQueryChange = { query = it },
-                activeLang = activeLang,
-                onLangChange = { activeLang = it },
-                activeCategory = activeCategory,
-                onCategoryChange = { activeCategory = it },
+                onQueryChange = { next ->
+                    query = next
+                    player.stop()
+                    vm.searchOnlineMusic(next)
+                },
+                onRetry = {
+                    player.stop()
+                    vm.searchOnlineMusic(query, immediate = true)
+                },
+                onClear = {
+                    query = ""
+                    player.stop()
+                    vm.clearOnlineMusicSearch()
+                },
                 playback = playback,
                 selectedTrackId = selectedForUpload?.id.orEmpty(),
                 isVerifiedOwner = vm.isVerifiedOwner,
@@ -335,9 +336,6 @@ fun MusicPickerSheet(
                     onDismiss()
                 },
                 onOpenOwnerMusic = null,
-                loadError = musicLoadError,
-                usingFallback = usingFallbackMusic,
-                isLoading = isLoadingMusic,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -345,15 +343,12 @@ fun MusicPickerSheet(
 }
 
 @Composable
-private fun MusicLibraryContent(
-    tracks: List<MusicTrackRecord>,
-    totalLibraryCount: Int,
+private fun OnlineMusicSearchContent(
+    searchState: MusicSearchUiState,
     query: String,
     onQueryChange: (String) -> Unit,
-    activeLang: String,
-    onLangChange: (String) -> Unit,
-    activeCategory: String,
-    onCategoryChange: (String) -> Unit,
+    onRetry: () -> Unit,
+    onClear: () -> Unit,
     playback: MusicPlaybackState,
     selectedTrackId: String,
     isVerifiedOwner: Boolean,
@@ -361,9 +356,6 @@ private fun MusicLibraryContent(
     onSeek: (Long) -> Unit,
     onUseTrack: (MusicTrackRecord) -> Unit,
     onOpenOwnerMusic: (() -> Unit)?,
-    loadError: String? = null,
-    usingFallback: Boolean = false,
-    isLoading: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -371,32 +363,16 @@ private fun MusicLibraryContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (isLoading) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("music_loading_indicator")) {
-                    LinearProgressIndicator(
-                        color = CrimsonPrimary,
-                        trackColor = NoirSurfaceElevated,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text("Loading music tracks from Firestore…", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
-                }
-            }
-        }
         item {
             NoirInputField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholderText = "Search song title, singer, language or category",
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search music", tint = NoirTextSecondary) },
-                trailingIcon = if (query.isNotEmpty() || activeLang != "All" || activeCategory != "All") {
+                placeholderText = "Search any song or artist online (e.g. Zubeen Garg, Assamese song)",
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search music online", tint = NoirTextSecondary) },
+                trailingIcon = if (query.isNotEmpty()) {
                     {
                         IconButton(
-                            onClick = {
-                                onQueryChange("")
-                                onLangChange("All")
-                                onCategoryChange("All")
-                            },
+                            onClick = onClear,
                             modifier = Modifier.testTag("music_search_clear_button"),
                         ) {
                             Icon(Icons.Filled.Close, contentDescription = "Clear music search", tint = NoirTextSecondary)
@@ -408,68 +384,22 @@ private fun MusicLibraryContent(
             )
         }
 
-        // Language filter chips — all 41 supported languages from SeedCatalog.defaultLanguages
+        // Quick online search suggestions (trigger real iTunes Search API requests, never offline list)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Languages (${SeedCatalog.defaultLanguages.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = NoirTextSecondary,
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        MusicFilterChip("All (41)", activeLang == "All", "music_lang_all") { onLangChange("All") }
-                    }
-                    items(SeedCatalog.defaultLanguages, key = { it.code }) { lang ->
-                        val chipLabel = if (lang.nativeName.isNotBlank() && lang.nativeName != lang.name) {
-                            "${lang.name} · ${lang.nativeName}"
-                        } else {
-                            lang.name
-                        }
-                        MusicFilterChip(chipLabel, activeLang == lang.code, "music_lang_${lang.code}") {
-                            onLangChange(lang.code)
-                        }
+            val quickQueries = listOf("Zubeen Garg", "Assamese song", "Hindi songs", "English songs")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(quickQueries, key = { it }) { sample ->
+                    MusicFilterChip(
+                        label = sample,
+                        selected = query.equals(sample, ignoreCase = true),
+                        testTag = "music_quick_${sample.lowercase().replace(' ', '_')}",
+                    ) {
+                        onQueryChange(sample)
                     }
                 }
             }
         }
 
-        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) {
-            item {
-                Surface(
-                    color = CrimsonPrimary.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, CrimsonPrimary),
-                    modifier = Modifier.fillMaxWidth().testTag("music_safety_blocked_banner"),
-                ) {
-                    Text(
-                        text = AppSafetyAndLanguageHelper.SAFETY_BLOCK_MESSAGE,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NoirTextPrimary,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-        }
-
-        // Category filter chips
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Categories", style = MaterialTheme.typography.labelLarge, color = NoirTextSecondary)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        MusicFilterChip("All", activeCategory == "All", "music_cat_all") { onCategoryChange("All") }
-                    }
-                    items(SeedCatalog.musicCategories, key = { it }) { cat ->
-                        MusicFilterChip(cat, activeCategory == cat, "music_cat_${cat.lowercase().replace(" ", "_")}") {
-                            onCategoryChange(cat)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Owner shortcut
         if (isVerifiedOwner && onOpenOwnerMusic != null) {
             item {
                 OutlinedButton(
@@ -484,119 +414,154 @@ private fun MusicLibraryContent(
             }
         }
 
-        // Honest status banner: shows real Firestore error or fallback notice instead of hiding it
-        if (!loadError.isNullOrBlank()) {
-            item {
-                Surface(
-                    color = WarningAmber.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, WarningAmber),
-                    modifier = Modifier.fillMaxWidth().testTag("music_load_status_banner"),
-                ) {
-                    Text(
-                        text = loadError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NoirTextPrimary,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-        }
-
-        // Info note
-        item {
-            Surface(
-                color = NoirSurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, NoirBorder),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = if (usingFallback) {
-                            "Showing built-in royalty-free sample previews (offline-ready). Tap a track to preview or tap Use Song to attach it to your video."
-                        } else {
-                            "Permissioned/licensed songs from Firestore MusicTracks. Tap a track to preview or tap Use Song to attach it to your video."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NoirTextSecondary,
-                    )
-                }
-            }
-        }
-
-        if (tracks.isEmpty()) {
-            item {
-                Surface(
-                    color = NoirSurfaceElevated,
-                    shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, NoirBorder),
-                    modifier = Modifier.fillMaxWidth().testTag("music_empty_state_card"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+        when (searchState) {
+            is MusicSearchUiState.Idle -> {
+                item {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("music_idle_prompt_card"),
                     ) {
-                        IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
-                        Icon(
-                            imageVector = Icons.Filled.LibraryMusic,
-                            contentDescription = "Music library empty",
-                            tint = CrimsonPrimary,
-                            modifier = Modifier.size(38.dp),
-                        )
-                        Text(
-                            text = if (totalLibraryCount == 0) "No songs in Music Library yet" else "No songs match your filters",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = NoirTextPrimary,
-                        )
-                        Text(
-                            text = if (totalLibraryCount == 0) {
-                                "The library starts empty until the authorized Owner uploads licensed Assamese, Hindi, English, or other Indian language tracks."
-                            } else {
-                                "Try clearing your search query or choosing \"All\" languages and categories."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = NoirTextSecondary,
-                        )
-                        if (query.isNotBlank() || activeLang != "All" || activeCategory != "All") {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(34.dp))
+                            Text("Search Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                            Text(
+                                "Type any song title, singer, or language to search online via the iTunes Search API. No offline song list is used.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            is MusicSearchUiState.Loading -> {
+                item {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("music_loading_indicator"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            LinearProgressIndicator(
+                                color = CrimsonPrimary,
+                                trackColor = NoirBackground,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "Searching iTunes online for \"${searchState.query}\"…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            is MusicSearchUiState.Error -> {
+                item {
+                    Surface(
+                        color = CrimsonSoft,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, CrimsonPrimary),
+                        modifier = Modifier.fillMaxWidth().testTag("music_network_error_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                "Online Music Search Error",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = CrimsonPrimary,
+                            )
+                            Text(
+                                searchState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextPrimary,
+                            )
                             OutlinedButton(
-                                onClick = {
-                                    onQueryChange("")
-                                    onLangChange("All")
-                                    onCategoryChange("All")
-                                },
+                                onClick = onRetry,
                                 border = BorderStroke(1.dp, CrimsonPrimary),
-                                modifier = Modifier.height(48.dp),
+                                modifier = Modifier.height(48.dp).testTag("music_retry_button"),
                             ) {
-                                Text("Clear Filters", color = CrimsonPrimary)
+                                Text("Retry Search", color = CrimsonPrimary)
                             }
                         }
                     }
                 }
             }
-        } else {
-            item {
-                Text(
-                    "${tracks.size} available song${if (tracks.size == 1) "" else "s"}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = NoirTextSecondary,
-                )
+
+            is MusicSearchUiState.Empty -> {
+                item {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("music_empty_state_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
+                            Icon(
+                                imageVector = Icons.Filled.LibraryMusic,
+                                contentDescription = "No results",
+                                tint = CrimsonPrimary,
+                                modifier = Modifier.size(38.dp),
+                            )
+                            Text(
+                                text = "No results",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = NoirTextPrimary,
+                            )
+                            Text(
+                                text = "No matching songs were returned by iTunes for \"${searchState.query}\". Try another song name or artist.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                            )
+                            OutlinedButton(
+                                onClick = onClear,
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text("Clear Search", color = CrimsonPrimary)
+                            }
+                        }
+                    }
+                }
             }
-            items(tracks, key = { it.id }) { track ->
-                MusicTrackCard(
-                    track = track,
-                    playback = playback,
-                    isSelected = track.id == selectedTrackId,
-                    onTogglePlay = { onTogglePlay(track) },
-                    onSeek = onSeek,
-                    onUseTrack = { onUseTrack(track) },
-                )
+
+            is MusicSearchUiState.Success -> {
+                item {
+                    Text(
+                        "${searchState.tracks.size} online song${if (searchState.tracks.size == 1) "" else "s"} for \"${searchState.query}\"",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = NoirTextSecondary,
+                    )
+                }
+                items(searchState.tracks, key = { it.id }) { track ->
+                    MusicTrackCard(
+                        track = track,
+                        playback = playback,
+                        isSelected = track.id == selectedTrackId,
+                        onTogglePlay = { onTogglePlay(track) },
+                        onSeek = onSeek,
+                        onUseTrack = { onUseTrack(track) },
+                    )
+                }
             }
         }
     }
