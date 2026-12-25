@@ -12,6 +12,7 @@ import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,7 +78,10 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +94,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.CopyrightClaimRecord
 import com.example.data.FirebaseStorageHelper
 import com.example.data.SeedCatalog
 import com.example.data.UiState
@@ -102,6 +108,7 @@ import com.example.ui.components.formatCount
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
+import com.example.ui.theme.InfoBlue
 import com.example.ui.theme.NoirBackground
 import com.example.ui.theme.NoirBorder
 import com.example.ui.theme.NoirSurfaceElevated
@@ -123,6 +130,7 @@ fun ProfileScreen(
     vm: AppViewModel,
     onNavigate: (AppRoute, String) -> Unit,
     onSignOut: () -> Unit,
+    onOpenDevPanel: (() -> Unit)? = null,
 ) {
     val userState by vm.currentUser.collectAsState()
     val myVideosState by vm.myVideos.collectAsState()
@@ -137,11 +145,69 @@ fun ProfileScreen(
     val myVideos = (myVideosState as? UiState.Success)?.data.orEmpty()
     val savedVideos = allVideos.filter { it.id in savedIds }
     val emailVerified by vm.isEmailVerified.collectAsState()
+    val myCopyrightClaims by vm.myCopyrightClaims.collectAsState()
+    val copyrightError by vm.copyrightError.collectAsState()
+    val isPermittedDeveloper by vm.isPermittedDeveloper.collectAsState()
     var tab by remember { mutableStateOf("Videos") }
     var deleteTarget by remember { mutableStateOf<VideoRecord?>(null) }
+    var appealTarget by remember { mutableStateOf<CopyrightClaimRecord?>(null) }
+    var appealText by remember { mutableStateOf("") }
+    var appealError by remember { mutableStateOf<String?>(null) }
 
-    if (deleteTarget != null) {
-        val target = deleteTarget!!
+    appealTarget?.let { claim ->
+        AlertDialog(
+            onDismissRequest = { appealTarget = null; appealError = null },
+            containerColor = NoirSurfaceElevated,
+            title = { Text("Appeal Copyright Claim", color = NoirTextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Explain why your upload \"${claim.duplicateCaption.take(80)}\" is original or authorized. Your message goes directly to the Owner for review.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextSecondary,
+                    )
+                    NoirInputField(
+                        value = appealText,
+                        onValueChange = { appealText = it; appealError = null },
+                        labelText = "Your appeal / dispute message",
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("copyright_appeal_input"),
+                    )
+                    appealError?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = CrimsonPrimary)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (appealText.trim().length < 5) {
+                            appealError = "Enter at least 5 characters."
+                            return@Button
+                        }
+                        vm.submitCopyrightAppeal(claim.id, appealText) { ok, msg ->
+                            if (ok) {
+                                appealTarget = null
+                                appealText = ""
+                                appealError = null
+                            } else {
+                                appealError = msg
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.height(48.dp).testTag("copyright_appeal_submit_button"),
+                ) { Text("Send Appeal") }
+            },
+            dismissButton = {
+                TextButton(onClick = { appealTarget = null; appealError = null }) {
+                    Text("Cancel", color = NoirTextSecondary)
+                }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             containerColor = NoirSurfaceElevated,
@@ -221,7 +287,11 @@ fun ProfileScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Surface(color = CrimsonSoft, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = if (vm.isVerifiedOwner) "ROLE: OWNER" else "ROLE: ${(user?.role ?: "user").uppercase()}",
+                                text = when {
+                                    vm.isVerifiedOwner -> "ROLE: OWNER"
+                                    isPermittedDeveloper -> "ROLE: DEVELOPER"
+                                    else -> "ROLE: ${(user?.role ?: "user").uppercase()}"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = CrimsonPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -287,30 +357,169 @@ fun ProfileScreen(
                                 border = BorderStroke(1.dp, CrimsonPrimary),
                                 modifier = Modifier.weight(1f).height(48.dp),
                             ) { Text("Owner Panel", color = CrimsonPrimary) }
+                        } else if (isPermittedDeveloper && onOpenDevPanel != null) {
+                            OutlinedButton(
+                                onClick = onOpenDevPanel,
+                                border = BorderStroke(1.dp, InfoBlue),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("profile_developer_panel_button"),
+                            ) { Text("Dev Panel", color = InfoBlue) }
                         }
                     }
                 }
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Videos", "Saved").forEach { name ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            ) {
+                listOf("Videos", "Saved", "Copyright").forEach { name ->
                     val selected = tab == name
+                    val label = when (name) {
+                        "Saved" -> "Saved (Private)"
+                        "Copyright" -> if (myCopyrightClaims.isNotEmpty()) "Copyright (${myCopyrightClaims.size})" else "Copyright"
+                        else -> "My Videos"
+                    }
                     Surface(
                         onClick = { tab = name },
                         color = if (selected) CrimsonPrimary else NoirSurfaceElevated,
                         shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.height(48.dp).testTag("profile_tab_${name.lowercase()}"),
                     ) {
-                        Text(
-                            text = if (name == "Saved") "Saved (Private)" else "My Videos",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) NoirTextPrimary else NoirTextSecondary,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) NoirTextPrimary else NoirTextSecondary,
+                            )
+                        }
                     }
                 }
             }
         }
+        if (tab == "Copyright") {
+            copyrightError?.let { err ->
+                item {
+                    Surface(
+                        color = CrimsonPrimary.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, CrimsonPrimary),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.padding(12.dp))
+                    }
+                }
+            }
+            if (myCopyrightClaims.isEmpty()) {
+                item {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Filled.Verified, null, tint = SuccessGreen, modifier = Modifier.size(32.dp))
+                            Text("No copyright claims", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                            Text(
+                                "Using the same song never triggers a claim. Claims only apply if a different creator re-uploads the exact same video.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(myCopyrightClaims, key = { "cr_${it.id}" }) { claim ->
+                    val isOriginalOwner = claim.originalUserId == vm.currentUserId
+                    val statusColor = when (claim.status) {
+                        "approved" -> CrimsonPrimary
+                        "rejected" -> SuccessGreen
+                        else -> WarningAmber
+                    }
+                    val statusText = when (claim.status) {
+                        "approved" -> "APPROVED (DUPLICATE BLOCKED)"
+                        "rejected" -> "REJECTED (VIDEO PUBLIC)"
+                        else -> "Copyright Claim - Under Review"
+                    }
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_copyright_claim_${claim.id}"),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (isOriginalOwner) "You are Original Creator" else "Claim on Your Upload",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isOriginalOwner) InfoBlue else WarningAmber,
+                                )
+                                Text(
+                                    "${claim.frameSimilarityPct}% match",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InfoBlue,
+                                )
+                            }
+                            Text(statusText, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = statusColor)
+                            if (isOriginalOwner) {
+                                Text(
+                                    "Your video: \"${claim.originalCaption.take(90)}\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NoirTextPrimary,
+                                )
+                                Text(
+                                    "Duplicate by @${claim.duplicateCreatorUsername}: \"${claim.duplicateCaption.take(90)}\" (${claim.duplicateDurationSec}s)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NoirTextSecondary,
+                                )
+                            } else {
+                                Text(
+                                    "Your upload: \"${claim.duplicateCaption.take(90)}\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NoirTextPrimary,
+                                )
+                                Text(
+                                    "Matched earlier video by @${claim.originalCreatorUsername}: \"${claim.originalCaption.take(90)}\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NoirTextSecondary,
+                                )
+                            }
+                            if (claim.appealMessage.isNotBlank()) {
+                                Text("Appeal sent: ${claim.appealMessage}", style = MaterialTheme.typography.labelSmall, color = InfoBlue)
+                            }
+                            if (claim.ownerDecisionNote.isNotBlank()) {
+                                Text("Owner note: ${claim.ownerDecisionNote}", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                            }
+                            if (!isOriginalOwner && claim.status == "under_review") {
+                                OutlinedButton(
+                                    onClick = {
+                                        appealTarget = claim
+                                        appealText = claim.appealMessage
+                                        appealError = null
+                                    },
+                                    border = BorderStroke(1.dp, InfoBlue),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_copyright_appeal_${claim.id}"),
+                                ) {
+                                    Text(
+                                        if (claim.appealMessage.isBlank()) "Send Appeal / Dispute" else "Update Appeal Message",
+                                        color = InfoBlue,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         val list = if (tab == "Saved") savedVideos else myVideos
         if (list.isEmpty()) {
             item {
@@ -429,6 +638,19 @@ fun ProfileScreen(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                         )
                                     }
+                                    if (v.copyrightStatus == "under_review" || v.copyrightStatus == "blocked") {
+                                        Surface(
+                                            color = CrimsonSoft,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                if (v.copyrightStatus == "blocked") "COPYRIGHT BLOCKED" else "Copyright Claim - Under Review",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = CrimsonPrimary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -443,6 +665,7 @@ fun ProfileScreen(
                     }
                 }
             }
+        }
         }
         item {
             OutlinedButton(
@@ -485,6 +708,9 @@ fun UploadVideoScreen(
 
     val selectedLang by vm.selectedLanguage.collectAsState()
     val uploadState by vm.uploadState.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val uploadsPaused = !ownerConfig.videoUploadsEnabled && !vm.isVerifiedOwner
+    val musicPaused = !ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner
     val selectedMusic by vm.selectedMusicForUpload.collectAsState()
     var showMusicPicker by remember { mutableStateOf(false) }
     var mediaType by remember { mutableStateOf("video") }
@@ -495,7 +721,8 @@ fun UploadVideoScreen(
     var pickedSource by remember { mutableStateOf("") }
     var pickedLocalAudio by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
     var localAudioError by remember { mutableStateOf<String?>(null) }
-    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var isInspectingMedia by remember { mutableStateOf(false) }
     var caption by remember { mutableStateOf("") }
     var hashtags by remember { mutableStateOf("#indiatiktok #mumbai") }
     var category by remember { mutableStateOf(SeedCatalog.categories.first()) }
@@ -508,63 +735,91 @@ fun UploadVideoScreen(
     val modeMimeTypes = if (isPhotoMode) MediaPickerHelper.PHOTO_MIME_TYPES else MediaPickerHelper.VIDEO_MIME_TYPES
 
     fun acceptPickedUri(uri: Uri, source: String) {
+        val currentPhotoMode = mediaType == "photo"
         pickerLaunchError = null
-        val fallbackMime = if (isPhotoMode) "image/jpeg" else "video/mp4"
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = fallbackMime,
-            sourceLabel = source,
-            readDuration = !isPhotoMode,
-        )
-        val check = FirebaseStorageHelper.validateUploadSizeAndMime(
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            fileName = meta.fileName,
-        )
-        val modeMismatch = when {
-            isPhotoMode && !MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName) ->
-                "Selected file (${meta.fileName}) is not a supported photo (JPG, PNG, WEBP, GIF, HEIC)."
-            !isPhotoMode && !MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName) ->
-                "Selected file (${meta.fileName}) is not a supported video (MP4, MOV, WEBM, 3GP, MKV)."
-            else -> null
+        pickedValidationError = null
+        isInspectingMedia = true
+        val fallbackMime = if (currentPhotoMode) "image/jpeg" else "video/mp4"
+        val appContext = context.applicationContext
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = fallbackMime,
+                    sourceLabel = source,
+                    readDuration = !currentPhotoMode,
+                )
+                val check = FirebaseStorageHelper.validateUploadSizeAndMime(
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    fileName = meta.fileName,
+                )
+                val modeMismatch = when {
+                    currentPhotoMode && !MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName) ->
+                        "Selected file (${meta.fileName}) is not a supported photo (JPG, PNG, WEBP, GIF, HEIC)."
+                    !currentPhotoMode && !MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName) ->
+                        "Selected file (${meta.fileName}) is not a supported video (MP4, MOV, WEBM, 3GP, MKV)."
+                    else -> null
+                }
+                val durationError = if (!currentPhotoMode && meta.durationSec > 0L) {
+                    FirebaseStorageHelper.validateVideoDuration(meta.durationSec).exceptionOrNull()?.localizedMessage
+                } else {
+                    null
+                }
+                pickedUri = uri
+                pickedMeta = meta
+                pickedSource = source
+                pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage ?: durationError
+                if (durationError != null) {
+                    vm.showFeedbackMessage(durationError)
+                }
+                vm.resetUploadState()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected file.")
+                pickerLaunchError = err
+                pickedValidationError = err
+                vm.showFeedbackMessage(err)
+            } finally {
+                isInspectingMedia = false
+            }
         }
-        val durationError = if (!isPhotoMode && meta.durationSec > 0L) {
-            FirebaseStorageHelper.validateVideoDuration(meta.durationSec).exceptionOrNull()?.localizedMessage
-        } else {
-            null
-        }
-        pickedUri = uri
-        pickedMeta = meta
-        pickedSource = source
-        pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage ?: durationError
-        if (durationError != null) {
-            vm.showFeedbackMessage(durationError)
-        }
-        vm.resetUploadState()
     }
 
     fun acceptPickedAudioUri(uri: Uri, source: String) {
         pickerLaunchError = null
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = "audio/mpeg",
-            sourceLabel = source,
-            readDuration = true,
-        )
-        val check = FirebaseStorageHelper.validateMusicAudio(
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            fileName = meta.fileName,
-        )
-        if (check.isFailure) {
-            localAudioPlayer.stop()
-            pickedLocalAudio = meta
-            localAudioError = check.exceptionOrNull()?.localizedMessage
-        } else {
-            pickedLocalAudio = meta
-            localAudioError = null
+        localAudioError = null
+        val appContext = context.applicationContext
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = "audio/mpeg",
+                    sourceLabel = source,
+                    readDuration = true,
+                )
+                val check = FirebaseStorageHelper.validateMusicAudio(
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    fileName = meta.fileName,
+                )
+                if (check.isFailure) {
+                    localAudioPlayer.stop()
+                    pickedLocalAudio = meta
+                    localAudioError = check.exceptionOrNull()?.localizedMessage
+                } else {
+                    pickedLocalAudio = meta
+                    localAudioError = null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                localAudioPlayer.stop()
+                localAudioError = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected audio file.")
+            }
         }
     }
 
@@ -620,23 +875,32 @@ fun UploadVideoScreen(
     }
 
     val cameraVideoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CaptureVideo()) { saved ->
-        if (saved && pendingCameraUri != null) {
-            acceptPickedUri(pendingCameraUri!!, "Camera")
-        } else if (!saved) {
+        val savedUri = pendingCameraUriString?.let { raw ->
+            try { Uri.parse(raw) } catch (_: Throwable) { null }
+        }
+        pendingCameraUriString = null
+        if (saved && savedUri != null) {
+            acceptPickedUri(savedUri, "Camera")
+        } else if (saved && savedUri == null) {
+            val msg = "Camera recording finished, but the temporary file URI was lost. Please pick the video from Gallery."
+            pickerLaunchError = msg
+            vm.showFeedbackMessage(msg)
+        } else {
             vm.showFeedbackMessage("Camera recording cancelled.")
         }
     }
 
     fun launchCameraCapture() {
         pickerLaunchError = null
-        runCatching {
+        try {
             val videoDir = File(context.cacheDir, "videos").apply { mkdirs() }
             val outFile = File(videoDir, "capture_${System.currentTimeMillis()}.mp4")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-            pendingCameraUri = uri
+            pendingCameraUriString = uri.toString()
             cameraVideoLauncher.launch(uri)
-        }.onFailure { err ->
-            val msg = "Camera error: ${err.localizedMessage ?: "unavailable"}. Use Gallery or Files instead."
+        } catch (err: Throwable) {
+            pendingCameraUriString = null
+            val msg = "Camera error: ${MediaPickerHelper.formatUploadThrowable(err, "unavailable")}. Use Gallery or Files instead."
             pickerLaunchError = msg
             vm.showFeedbackMessage(msg)
         }
@@ -664,6 +928,23 @@ fun UploadVideoScreen(
                 subtitle = "All new uploads start with status: pending. Only Owner-approved items appear in public feeds.",
                 logoSize = IndiaTikTokLogoSize.MEDIUM,
             )
+        }
+        if (uploadsPaused) {
+            item {
+                Surface(
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WarningAmber),
+                    modifier = Modifier.fillMaxWidth().testTag("uploads_paused_banner"),
+                ) {
+                    Text(
+                        "Uploads are currently paused by the Owner. Existing videos remain safe and visible.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
         }
         item {
             Surface(
@@ -745,15 +1026,24 @@ fun UploadVideoScreen(
                         },
                         modifier = Modifier.size(34.dp),
                     )
+                    val activePickedUri = pickedUri
                     Text(
-                        if (pickedUri != null) {
-                            "Selected ($pickedSource): ${pickedMeta?.fileName ?: pickedUri!!.lastPathSegment ?: mediaLabel.lowercase()}"
-                        } else {
-                            "Choose a $mediaLabel Source"
+                        when {
+                            isInspectingMedia -> "Reading selected $mediaLabel…"
+                            activePickedUri != null ->
+                                "Selected ($pickedSource): ${pickedMeta?.fileName ?: activePickedUri.lastPathSegment ?: mediaLabel.lowercase()}"
+                            else -> "Choose a $mediaLabel Source"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         color = NoirTextPrimary,
                     )
+                    if (isInspectingMedia) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = CrimsonPrimary,
+                            trackColor = NoirBackground,
+                        )
+                    }
                     pickedMeta?.let { meta ->
                         val durSuffix = if (meta.durationSec > 0L) " · ${formatDurationSeconds(meta.durationSec)}" else ""
                         Text(
@@ -872,18 +1162,18 @@ fun UploadVideoScreen(
                                 tint = if (selectedMusic != null) SuccessGreen else CrimsonPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
+                            val activeMusic = selectedMusic
                             Column {
                                 Text(
-                                    text = if (selectedMusic != null) selectedMusic!!.title else "Add Music (Optional · Free)",
+                                    text = activeMusic?.title ?: "Add Music (Optional · Free)",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = NoirTextPrimary,
                                     maxLines = 1,
                                 )
                                 Text(
-                                    text = if (selectedMusic != null) {
-                                        val m = selectedMusic!!
-                                        val dur = if (m.durationSec > 0L) " · ${formatDurationSeconds(m.durationSec)}" else ""
-                                        "${m.singer} · ${m.languageName.ifBlank { m.languageCode }}$dur"
+                                    text = if (activeMusic != null) {
+                                        val dur = if (activeMusic.durationSec > 0L) " · ${formatDurationSeconds(activeMusic.durationSec)}" else ""
+                                        "${activeMusic.singer} · ${activeMusic.languageName.ifBlank { activeMusic.languageCode }}$dur"
                                     } else {
                                         "Choose an authorized song from the Music Library"
                                     },
@@ -904,12 +1194,20 @@ fun UploadVideoScreen(
                     }
                     OutlinedButton(
                         onClick = { showMusicPicker = true },
-                        border = BorderStroke(1.dp, CrimsonPrimary),
+                        enabled = !musicPaused,
+                        border = BorderStroke(1.dp, if (musicPaused) NoirBorder else CrimsonPrimary),
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("upload_browse_music_button"),
                     ) {
-                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.MusicNote, contentDescription = null, tint = if (musicPaused) NoirTextMuted else CrimsonPrimary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (selectedMusic != null) "Change Song" else "Browse Music Library", color = CrimsonPrimary)
+                        Text(
+                            when {
+                                musicPaused -> "Music Library Paused by Owner"
+                                selectedMusic != null -> "Change Song"
+                                else -> "Browse Music Library"
+                            },
+                            color = if (musicPaused) NoirTextMuted else CrimsonPrimary,
+                        )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
@@ -1009,8 +1307,9 @@ fun UploadVideoScreen(
                     localAudioError?.let { err ->
                         Text(err, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
                     }
-                    if (localAudioPlayback.activeTrackId?.startsWith("local_") == true && !localAudioPlayback.error.isNullOrBlank()) {
-                        Text(localAudioPlayback.error!!, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
+                    val playbackErr = localAudioPlayback.error
+                    if (localAudioPlayback.activeTrackId?.startsWith("local_") == true && !playbackErr.isNullOrBlank()) {
+                        Text(playbackErr, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
                     }
                 }
             }
@@ -1114,25 +1413,35 @@ fun UploadVideoScreen(
         when (val st = uploadState) {
             is UploadState.Success -> {
                 item {
-                    val syncColor = if (st.storageSynced) SuccessGreen else WarningAmber
+                    val syncColor = when {
+                        st.copyrightFlagged -> WarningAmber
+                        st.storageSynced -> SuccessGreen
+                        else -> WarningAmber
+                    }
                     Surface(
                         color = syncColor.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, syncColor),
+                        border = BorderStroke(1.dp, if (st.copyrightFlagged) CrimsonPrimary else syncColor),
                         modifier = Modifier.fillMaxWidth().testTag("upload_success_banner"),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                if (st.storageSynced) "Uploaded & Cloud Synced · Status: PENDING"
-                                else "Saved Locally — NOT Uploaded to Cloud · Status: PENDING",
+                                when {
+                                    st.copyrightFlagged -> "Copyright Claim - Under Review"
+                                    st.storageSynced -> "Uploaded & Cloud Synced · Status: PENDING"
+                                    else -> "Saved Locally — NOT Uploaded to Cloud · Status: PENDING"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
-                                color = syncColor,
+                                color = if (st.copyrightFlagged) CrimsonPrimary else syncColor,
                             )
                             Text(
-                                "ID: ${st.videoId}. ${st.storageNote.ifBlank {
-                                    if (st.storageSynced) "It will appear in the public feed after Owner approval."
-                                    else "Cloud upload did not complete. Your file is NOT synced across devices yet."
-                                }}",
+                                when {
+                                    st.copyrightFlagged -> "${st.copyrightMessage.ifBlank { "This video matches an earlier video by another creator and is NOT public." }} You can send an appeal from Profile -> Copyright."
+                                    else -> "ID: ${st.videoId}. ${st.storageNote.ifBlank {
+                                        if (st.storageSynced) "It will appear in the public feed after Owner approval."
+                                        else "Cloud upload did not complete. Your file is NOT synced across devices yet."
+                                    }}"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextPrimary,
                             )
@@ -1194,12 +1503,23 @@ fun UploadVideoScreen(
                         musicId = selectedMusic?.id.orEmpty(),
                         songTitle = selectedMusic?.title.orEmpty(),
                         singerName = selectedMusic?.singer.orEmpty(),
+                        fileName = pickedMeta?.fileName.orEmpty(),
+                        context = context.applicationContext,
                     )
                 },
-                enabled = caption.isNotBlank() && !isUploading && pickedValidationError == null,
+                enabled = !uploadsPaused && caption.isNotBlank() && !isUploading && !isInspectingMedia && pickedValidationError == null,
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_upload_button"),
-            ) { Text(if (isUploading) "Uploading $mediaLabel…" else "Submit $mediaLabel (Status: pending)") }
+            ) {
+                Text(
+                    when {
+                        uploadsPaused -> "Uploads Paused by Owner"
+                        isInspectingMedia -> "Preparing $mediaLabel…"
+                        isUploading -> "Uploading $mediaLabel…"
+                        else -> "Submit $mediaLabel (Status: pending)"
+                    }
+                )
+            }
         }
     }
 
@@ -1216,6 +1536,8 @@ fun UploadVideoScreen(
 @Composable
 fun NotificationsScreen(vm: AppViewModel) {
     val notes by vm.notifications.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val notificationsPaused = !ownerConfig.notificationsEnabled && !vm.isVerifiedOwner
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(NoirBackground),
         contentPadding = PaddingValues(16.dp),
@@ -1224,9 +1546,26 @@ fun NotificationsScreen(vm: AppViewModel) {
         item {
             IndiaTikTokLogoHeader(
                 title = "Notifications",
-                subtitle = "Likes, comments, follows & moderation updates",
+                subtitle = if (notificationsPaused) "Notifications temporarily paused by Owner" else "Likes, comments, follows & moderation updates",
                 logoSize = IndiaTikTokLogoSize.SMALL,
             )
+        }
+        if (notificationsPaused) {
+            item {
+                Surface(
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WarningAmber),
+                    modifier = Modifier.fillMaxWidth().testTag("notifications_paused_banner"),
+                ) {
+                    Text(
+                        "Notifications are currently turned OFF by the Owner. Existing alerts are preserved below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
         }
         if (notes.isEmpty()) {
             item {
@@ -1254,6 +1593,12 @@ fun NotificationsScreen(vm: AppViewModel) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(n.title, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                                if (n.category == "copyright_claim") {
+                                    Text("COPYRIGHT", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = WarningAmber)
+                                }
+                                if (n.category == "app_update") {
+                                    Text("UPDATE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = InfoBlue)
+                                }
                                 if (!n.read) {
                                     Text("NEW", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = CrimsonPrimary)
                                 }
@@ -1303,7 +1648,7 @@ fun SettingsScreen(
         item {
             IndiaTikTokLogoHeader(
                 title = "Account Settings",
-                subtitle = "INDIA TIKTOK · Security, language & preferences",
+                subtitle = "KABRAZO · Security, language & preferences",
                 logoSize = IndiaTikTokLogoSize.MEDIUM,
             )
         }
@@ -1406,7 +1751,7 @@ fun SettingsScreen(
             val links = listOf(
                 AppRoute.SETUP to "Complete Profile (/setup)",
                 AppRoute.DOWNLOAD to "Install Guide (/download)",
-                AppRoute.ADVERTISE to "Advertise on India TikTok (/advertise)",
+                AppRoute.ADVERTISE to "Advertise on KABRAZO (/advertise)",
                 AppRoute.HELP to "Help & Support (/help)",
                 AppRoute.PRIVACY to "Privacy Policy (/privacy)",
                 AppRoute.TERMS to "Terms & Conditions (/terms)",
@@ -1441,7 +1786,7 @@ fun SetupProfileScreen(vm: AppViewModel, onSaved: () -> Unit) {
     val myProfile = profiles.firstOrNull { it.userId == vm.currentUserId }
     var username by remember(me) { mutableStateOf(me?.username ?: vm.currentUserEmail.substringBefore("@")) }
     var displayName by remember(me) { mutableStateOf(me?.displayName ?: vm.currentUserDisplayName) }
-    var bio by remember(myProfile) { mutableStateOf(myProfile?.bio?.ifBlank { "Creating Cinema Noir shorts on INDIA TIKTOK" } ?: "Creating Cinema Noir shorts on INDIA TIKTOK") }
+    var bio by remember(myProfile) { mutableStateOf(myProfile?.bio?.ifBlank { "Creating trending short videos on KABRAZO" } ?: "Creating trending short videos on KABRAZO") }
     var language by remember(myProfile) { mutableStateOf(myProfile?.languageCode?.ifBlank { SeedCatalog.DEFAULT_LOCALE } ?: SeedCatalog.DEFAULT_LOCALE) }
     var avatarUrl by remember(myProfile) { mutableStateOf(myProfile?.avatarUrl.orEmpty()) }
     var avatarUploading by remember { mutableStateOf(false) }
@@ -1449,43 +1794,61 @@ fun SetupProfileScreen(vm: AppViewModel, onSaved: () -> Unit) {
     var avatarStatus by remember { mutableStateOf<String?>(null) }
     var avatarStatusOk by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+
     fun handleAvatarUri(uri: Uri, source: String) {
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = "image/jpeg",
-            sourceLabel = source,
-        )
-        val check = FirebaseStorageHelper.validateUploadSizeAndMime(
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            isAvatar = true,
-            fileName = meta.fileName,
-        )
-        if (check.isFailure) {
-            avatarStatusOk = false
-            avatarStatus = check.exceptionOrNull()?.localizedMessage ?: "Invalid profile photo."
-            return
-        }
+        val appContext = context.applicationContext
         avatarUploading = true
         avatarProgress = 0f
-        avatarStatus = "Uploading profile photo…"
-        vm.uploadAvatar(
-            localUriString = uri.toString(),
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            onProgress = { avatarProgress = it },
-            onComplete = { ok, msg ->
-                avatarUploading = false
-                avatarStatusOk = ok
-                if (ok) {
-                    avatarUrl = msg
-                    avatarStatus = "Profile photo uploaded & synced."
-                } else {
-                    avatarStatus = "NOT uploaded: $msg"
+        avatarStatusOk = false
+        avatarStatus = "Reading selected photo…"
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = "image/jpeg",
+                    sourceLabel = source,
+                )
+                val check = FirebaseStorageHelper.validateUploadSizeAndMime(
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    isAvatar = true,
+                    fileName = meta.fileName,
+                )
+                if (check.isFailure) {
+                    avatarUploading = false
+                    avatarStatusOk = false
+                    avatarStatus = check.exceptionOrNull()?.localizedMessage ?: "Invalid profile photo."
+                    return@launch
                 }
-            },
-        )
+                avatarStatus = "Uploading profile photo…"
+                vm.uploadAvatar(
+                    localUriString = uri.toString(),
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    onProgress = { avatarProgress = it },
+                    onComplete = { ok, msg ->
+                        avatarUploading = false
+                        avatarStatusOk = ok
+                        if (ok) {
+                            avatarUrl = msg
+                            avatarStatus = "Profile photo uploaded & synced."
+                        } else {
+                            avatarStatus = "NOT uploaded: $msg"
+                        }
+                    },
+                    fileName = meta.fileName,
+                    context = appContext,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                avatarUploading = false
+                avatarStatusOk = false
+                avatarStatus = "NOT uploaded: ${MediaPickerHelper.formatUploadThrowable(t, "Unable to read photo.")}"
+            }
+        }
     }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -1508,7 +1871,7 @@ fun SetupProfileScreen(vm: AppViewModel, onSaved: () -> Unit) {
         item {
             IndiaTikTokLogoHeader(
                 title = "Complete Your Profile",
-                subtitle = "INDIA TIKTOK · /setup",
+                subtitle = "KABRAZO · /setup",
                 logoSize = IndiaTikTokLogoSize.SMALL,
             )
         }
@@ -1763,7 +2126,7 @@ fun CreatorDirectoryScreen(
             item {
                 IndiaTikTokLogoHeader(
                     title = "Creators",
-                    subtitle = "Browse real creators & channels across INDIA TIKTOK",
+                    subtitle = "Browse real creators & channels across KABRAZO",
                     logoSize = IndiaTikTokLogoSize.SMALL,
                 )
             }

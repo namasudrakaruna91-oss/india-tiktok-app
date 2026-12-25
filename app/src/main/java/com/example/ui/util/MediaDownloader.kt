@@ -92,7 +92,7 @@ object MediaDownloader {
                 ?: throw IllegalStateException("Android DownloadManager is unavailable on this device.")
             val safeName = video.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { if (isPhoto) "photo" else "video" }
             val request = DownloadManager.Request(Uri.parse(validUrl))
-                .setTitle("INDIA TIKTOK · @${video.creatorUsername}")
+                .setTitle("KABRAZO · @${video.creatorUsername}")
                 .setDescription(video.caption.take(80))
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setAllowedOverMetered(true)

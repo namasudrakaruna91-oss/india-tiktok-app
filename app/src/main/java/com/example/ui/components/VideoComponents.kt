@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,6 +104,7 @@ import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MediaDownloader
+import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.VideoPlaybackTelemetry
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -413,6 +415,7 @@ fun VerticalVideoPlayer(
     onToggleAutoScroll: () -> Unit = {},
     onVideoCompleted: () -> Unit = {},
     onTelemetry: (VideoPlaybackTelemetry) -> Unit = {},
+    attachedAudioUrl: String = "",
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -431,6 +434,20 @@ fun VerticalVideoPlayer(
     var playbackProgress by remember(video.id, retryNonce) { mutableFloatStateOf(0f) }
     var activeMediaPlayer by remember(video.id, playableUrl, retryNonce) { mutableStateOf<MediaPlayer?>(null) }
     var videoViewRef by remember(video.id, playableUrl, retryNonce) { mutableStateOf<VideoView?>(null) }
+    val audioScope = rememberCoroutineScope()
+    val attachedMusicPlayer = remember(context, video.id) { MusicPreviewPlayer(context.applicationContext, audioScope) }
+    val safeAttachedAudioUrl = remember(attachedAudioUrl) { attachedAudioUrl.trim() }
+    val hasAttachedMusic = safeAttachedAudioUrl.isNotEmpty()
+    var attachedMusicStarted by remember(video.id, safeAttachedAudioUrl) { mutableStateOf(false) }
+
+    DisposableEffect(attachedMusicPlayer) {
+        onDispose {
+            try {
+                attachedMusicPlayer.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
 
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -510,14 +527,49 @@ fun VerticalVideoPlayer(
     }
 
     // Stop playback and release audio focus immediately when swiped off-screen
-    LaunchedEffect(isActive, soundEnabled, paused, lifecycleResumed) {
-        if (isActive && lifecycleResumed && !paused && soundEnabled && playableUrl != null && videoError == null) {
+    LaunchedEffect(isActive, soundEnabled, paused, lifecycleResumed, hasAttachedMusic, safeAttachedAudioUrl) {
+        if (isActive && lifecycleResumed && !paused && soundEnabled && (playableUrl != null || hasAttachedMusic) && videoError == null) {
             requestAudioFocusIfNeeded()
         } else {
             abandonAudioFocus()
             if (!isActive) {
                 runCatching { videoViewRef?.pause() }
                 playbackProgress = 0f
+            }
+        }
+
+        if (hasAttachedMusic) {
+            try {
+                if (isActive && lifecycleResumed && !paused && soundEnabled) {
+                    if (!attachedMusicStarted) {
+                        attachedMusicStarted = true
+                        attachedMusicPlayer.play(
+                            trackId = video.musicId.ifBlank { "vid_music_${video.id}" },
+                            audioUrl = safeAttachedAudioUrl,
+                            fallbackDurationSec = video.durationSec,
+                            loop = true,
+                        )
+                    } else {
+                        val st = attachedMusicPlayer.state.value
+                        if (!st.isPlaying && !st.isBuffering && st.error == null) {
+                            attachedMusicPlayer.resume()
+                        } else if (st.error != null) {
+                            attachedMusicPlayer.play(
+                                trackId = video.musicId.ifBlank { "vid_music_${video.id}" },
+                                audioUrl = safeAttachedAudioUrl,
+                                fallbackDurationSec = video.durationSec,
+                                loop = true,
+                            )
+                        }
+                    }
+                } else if (!isActive) {
+                    attachedMusicStarted = false
+                    attachedMusicPlayer.stop()
+                } else {
+                    attachedMusicPlayer.pause()
+                }
+            } catch (_: Throwable) {
+                attachedMusicStarted = false
             }
         }
     }
@@ -684,12 +736,14 @@ fun VerticalVideoPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        text = videoError!!,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NoirTextPrimary,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    videoError?.let { errMsg ->
+                        Text(
+                            text = errMsg,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextPrimary,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     OutlinedButton(
                         onClick = {
                             videoError = null

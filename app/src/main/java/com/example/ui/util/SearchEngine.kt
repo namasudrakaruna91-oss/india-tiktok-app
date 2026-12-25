@@ -57,6 +57,9 @@ data class SearchResults(
     val hashtags: List<HashtagSearchHit>,
     val categories: List<CategorySearchHit>,
     val songs: List<MusicTrackRecord> = emptyList(),
+    val blockedBySafety: Boolean = false,
+    val safetyNotice: String = "",
+    val languageFilter: String = "All",
 ) {
     val totalCount: Int
         get() = creators.size + videos.size + hashtags.size + categories.size + songs.size
@@ -69,7 +72,8 @@ data class SearchResults(
  * Pure Kotlin search & suggestion engine operating strictly on existing available
  * INDIA TIKTOK content ([videos], [profiles], [hashtags], [musicTracks], [recentHistory]).
  *
- * Never invents songs, creators, or videos.
+ * Enforces strict adult/explicit sexual content blocking, supports all 41 documented languages,
+ * Romanized/English-letter aliases, and partial/minor-typo matching. Never invents songs, creators, or videos.
  */
 object SearchEngine {
 
@@ -78,7 +82,7 @@ object SearchEngine {
             "plus existing video song tags, captions, and hashtags. No fake songs are invented."
 
     fun normalizeQuery(raw: String): String =
-        raw.trim().replace(Regex("\\s+"), " ").lowercase()
+        AppSafetyAndLanguageHelper.foldText(raw)
 
     private fun stripPrefixes(token: String): String =
         token.trimStart('@', '#')
@@ -89,6 +93,13 @@ object SearchEngine {
             .map { stripPrefixes(it) }
             .filter { it.isNotEmpty() }
 
+    private fun filterSafeVideos(
+        videos: List<VideoRecord>,
+        blockedVideoIds: Set<String>,
+    ): List<VideoRecord> = videos.filter {
+        AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, blockedVideoIds)
+    }
+
     private fun collectCreators(
         videos: List<VideoRecord>,
         profiles: List<ProfileRecord>,
@@ -98,7 +109,10 @@ object SearchEngine {
 
         profiles.forEach { p ->
             val key = p.username.lowercase().ifBlank { p.userId.lowercase() }
-            if (key.isNotBlank()) {
+            if (key.isNotBlank() &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(p.username) &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(p.displayName)
+            ) {
                 val count = countsByUsername[p.username.lowercase()] ?: p.videosCount.toInt()
                 byKey[key] = CreatorSearchHit(
                     userId = p.userId,
@@ -136,14 +150,14 @@ object SearchEngine {
         videos.forEach { v ->
             v.hashtags.forEach { rawTag ->
                 val clean = rawTag.trim().trimStart('#').lowercase()
-                if (clean.isNotEmpty()) {
+                if (clean.isNotEmpty() && !AppSafetyAndLanguageHelper.isExplicitSexualText(clean)) {
                     counts[clean] = (counts[clean] ?: 0L) + 1L
                 }
             }
         }
         hashtagDocs.forEach { doc ->
             val clean = doc.tag.trim().trimStart('#').lowercase()
-            if (clean.isNotEmpty()) {
+            if (clean.isNotEmpty() && !AppSafetyAndLanguageHelper.isExplicitSexualText(clean)) {
                 val existing = counts[clean] ?: 0L
                 counts[clean] = maxOf(existing, doc.videosCount)
             }
@@ -156,7 +170,7 @@ object SearchEngine {
     private fun collectCategories(videos: List<VideoRecord>): List<CategorySearchHit> =
         videos
             .map { it.category.trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && !AppSafetyAndLanguageHelper.isExplicitSexualText(it) }
             .groupingBy { it }
             .eachCount()
             .entries
@@ -165,36 +179,39 @@ object SearchEngine {
 
     private fun videoMatchesTokens(video: VideoRecord, tokens: List<String>): Boolean {
         if (tokens.isEmpty()) return true
-        val haystack = buildString {
-            append(video.caption.lowercase())
-            append(' ')
-            append(video.creatorUsername.lowercase())
-            append(' ')
-            append(video.creatorDisplayName.lowercase())
-            append(' ')
-            append(video.category.lowercase())
-            append(' ')
-            append(video.languageCode.lowercase())
-            append(' ')
-            append(video.songTitle.lowercase())
-            append(' ')
-            append(video.singerName.lowercase())
-            append(' ')
-            append(video.hashtags.joinToString(" ") { it.trimStart('#').lowercase() })
-        }
-        return tokens.all { token -> haystack.contains(token) }
+        val haystack = AppSafetyAndLanguageHelper.foldText(
+            buildString {
+                append(video.caption)
+                append(' ')
+                append(video.creatorUsername)
+                append(' ')
+                append(video.creatorDisplayName)
+                append(' ')
+                append(video.category)
+                append(' ')
+                append(AppSafetyAndLanguageHelper.languageSearchBlob(video.languageCode))
+                append(' ')
+                append(video.songTitle)
+                append(' ')
+                append(video.singerName)
+                append(' ')
+                append(video.hashtags.joinToString(" ") { it.trimStart('#') })
+            }
+        )
+        return tokens.all { token -> AppSafetyAndLanguageHelper.haystackMatchesToken(haystack, token) }
     }
 
     private fun videoRelevanceScore(video: VideoRecord, clean: String, tokens: List<String>): Int {
         if (clean.isEmpty()) return 0
         var score = 0
-        val uname = video.creatorUsername.lowercase()
-        val dname = video.creatorDisplayName.lowercase()
-        val cat = video.category.lowercase()
-        val cap = video.caption.lowercase()
-        val song = video.songTitle.lowercase()
-        val singer = video.singerName.lowercase()
-        val tags = video.hashtags.map { it.trimStart('#').lowercase() }
+        val uname = AppSafetyAndLanguageHelper.foldText(video.creatorUsername)
+        val dname = AppSafetyAndLanguageHelper.foldText(video.creatorDisplayName)
+        val cat = AppSafetyAndLanguageHelper.foldText(video.category)
+        val cap = AppSafetyAndLanguageHelper.foldText(video.caption)
+        val song = AppSafetyAndLanguageHelper.foldText(video.songTitle)
+        val singer = AppSafetyAndLanguageHelper.foldText(video.singerName)
+        val lang = AppSafetyAndLanguageHelper.languageSearchBlob(video.languageCode)
+        val tags = video.hashtags.map { AppSafetyAndLanguageHelper.foldText(it.trimStart('#')) }
 
         if (uname == clean) score += 120
         if (song == clean) score += 115
@@ -205,10 +222,12 @@ object SearchEngine {
         if (dname.contains(clean) || song.contains(clean) || singer.contains(clean)) score += 55
         if (tags.any { it.contains(clean) }) score += 50
         if (cat.contains(clean)) score += 45
+        if (lang.contains(clean)) score += 42
         if (cap.contains(clean)) score += 40
         tokens.forEach { t ->
             if (uname.contains(t) || dname.contains(t) || song.contains(t) || singer.contains(t)) score += 15
             if (tags.any { it.contains(t) }) score += 12
+            if (lang.contains(t)) score += 10
             if (cap.contains(t)) score += 10
         }
         return score
@@ -227,17 +246,17 @@ object SearchEngine {
 
     private fun songMatchesTokens(track: MusicTrackRecord, tokens: List<String>): Boolean {
         if (tokens.isEmpty()) return true
-        val hay = "${track.title} ${track.singer} ${track.languageCode} ${track.languageName} ${track.category}".lowercase()
-        return tokens.all { hay.contains(it) }
+        val hay = AppSafetyAndLanguageHelper.musicTrackSearchBlob(track)
+        return tokens.all { AppSafetyAndLanguageHelper.haystackMatchesToken(hay, it) }
     }
 
     private fun songRelevanceScore(track: MusicTrackRecord, clean: String, tokens: List<String>): Int {
         if (clean.isEmpty()) return 0
         var score = 0
-        val title = track.title.lowercase()
-        val singer = track.singer.lowercase()
-        val lang = "${track.languageCode} ${track.languageName}".lowercase()
-        val cat = track.category.lowercase()
+        val title = AppSafetyAndLanguageHelper.foldText(track.title)
+        val singer = AppSafetyAndLanguageHelper.foldText(track.singer)
+        val lang = AppSafetyAndLanguageHelper.languageSearchBlob(track.languageCode, track.languageName)
+        val cat = AppSafetyAndLanguageHelper.foldText(track.category)
         if (title == clean) score += 120
         if (singer == clean) score += 100
         if (title.contains(clean)) score += 65
@@ -245,9 +264,9 @@ object SearchEngine {
         if (lang.contains(clean)) score += 45
         if (cat.contains(clean)) score += 40
         tokens.forEach { t ->
-            if (title.contains(t)) score += 15
-            if (singer.contains(t)) score += 12
-            if (lang.contains(t) || cat.contains(t)) score += 8
+            if (AppSafetyAndLanguageHelper.haystackMatchesToken(title, t)) score += 15
+            if (AppSafetyAndLanguageHelper.haystackMatchesToken(singer, t)) score += 12
+            if (AppSafetyAndLanguageHelper.haystackMatchesToken(lang, t) || AppSafetyAndLanguageHelper.haystackMatchesToken(cat, t)) score += 8
         }
         return score
     }
@@ -259,21 +278,47 @@ object SearchEngine {
         hashtagDocs: List<HashtagRecord> = emptyList(),
         filter: SearchFilter = SearchFilter.ALL,
         musicTracks: List<MusicTrackRecord> = emptyList(),
+        languageFilter: String = "All",
+        blockedVideoIds: Set<String> = emptySet(),
     ): SearchResults {
         val norm = normalizeQuery(rawQuery)
         val clean = stripPrefixes(norm)
         val tokens = tokenize(rawQuery)
 
-        val allCreators = collectCreators(videos, profiles)
-        val allHashtags = collectHashtags(videos, hashtagDocs)
-        val allCategories = collectCategories(videos)
+        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(rawQuery)) {
+            return SearchResults(
+                query = rawQuery.trim(),
+                normalizedQuery = norm,
+                creators = emptyList(),
+                videos = emptyList(),
+                hashtags = emptyList(),
+                categories = emptyList(),
+                songs = emptyList(),
+                blockedBySafety = true,
+                safetyNotice = AppSafetyAndLanguageHelper.SAFETY_BLOCK_MESSAGE,
+                languageFilter = languageFilter,
+            )
+        }
+
+        val safeVideos = filterSafeVideos(videos, blockedVideoIds)
+        val langVideos = if (languageFilter == "All" || languageFilter.isBlank()) {
+            safeVideos
+        } else {
+            safeVideos.filter {
+                AppSafetyAndLanguageHelper.matchesLanguageFilter(it.languageCode, "", languageFilter)
+            }
+        }
+
+        val allCreators = collectCreators(safeVideos, profiles)
+        val allHashtags = collectHashtags(langVideos, hashtagDocs)
+        val allCategories = collectCategories(langVideos)
 
         val matchedCreators = if (clean.isEmpty()) {
             allCreators
         } else {
             allCreators.filter { c ->
-                val hay = "${c.username} ${c.displayName} ${c.bio}".lowercase()
-                tokens.all { hay.contains(it) }
+                val hay = AppSafetyAndLanguageHelper.foldText("${c.username} ${c.displayName} ${c.bio}")
+                tokens.all { AppSafetyAndLanguageHelper.haystackMatchesToken(hay, it) }
             }.sortedByDescending { c ->
                 when {
                     c.username.equals(clean, true) || c.displayName.equals(clean, true) -> 100
@@ -287,7 +332,7 @@ object SearchEngine {
             allHashtags
         } else {
             allHashtags.filter { h ->
-                tokens.all { h.tag.contains(it) }
+                tokens.all { AppSafetyAndLanguageHelper.haystackMatchesToken(h.tag, it) }
             }
         }
 
@@ -295,14 +340,15 @@ object SearchEngine {
             allCategories
         } else {
             allCategories.filter { c ->
-                tokens.all { c.category.lowercase().contains(it) }
+                val cat = AppSafetyAndLanguageHelper.foldText(c.category)
+                tokens.all { AppSafetyAndLanguageHelper.haystackMatchesToken(cat, it) }
             }
         }
 
         val candidateVideos = if (filter == SearchFilter.MUSIC) {
-            videos.filter { isMusicRelated(it) }
+            langVideos.filter { isMusicRelated(it) }
         } else {
-            videos
+            langVideos
         }
 
         val matchedVideos = if (clean.isEmpty()) {
@@ -316,11 +362,18 @@ object SearchEngine {
                 )
         }
 
+        val safeSongs = musicTracks.filter {
+            it.active &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(it.title) &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(it.singer) &&
+                AppSafetyAndLanguageHelper.matchesLanguageFilter(it.languageCode, it.languageName, languageFilter)
+        }
+
         val matchedSongs = if (clean.isEmpty()) {
-            musicTracks.filter { it.active }
+            safeSongs
         } else {
-            musicTracks
-                .filter { it.active && songMatchesTokens(it, tokens) }
+            safeSongs
+                .filter { songMatchesTokens(it, tokens) }
                 .sortedByDescending { songRelevanceScore(it, clean, tokens) }
         }
 
@@ -333,6 +386,7 @@ object SearchEngine {
                 hashtags = matchedHashtags,
                 categories = matchedCategories,
                 songs = matchedSongs,
+                languageFilter = languageFilter,
             )
             SearchFilter.CREATORS -> SearchResults(
                 query = rawQuery.trim(),
@@ -342,6 +396,7 @@ object SearchEngine {
                 hashtags = emptyList(),
                 categories = emptyList(),
                 songs = emptyList(),
+                languageFilter = languageFilter,
             )
             SearchFilter.VIDEOS -> SearchResults(
                 query = rawQuery.trim(),
@@ -351,6 +406,7 @@ object SearchEngine {
                 hashtags = emptyList(),
                 categories = emptyList(),
                 songs = emptyList(),
+                languageFilter = languageFilter,
             )
             SearchFilter.MUSIC -> SearchResults(
                 query = rawQuery.trim(),
@@ -360,6 +416,7 @@ object SearchEngine {
                 hashtags = emptyList(),
                 categories = emptyList(),
                 songs = matchedSongs,
+                languageFilter = languageFilter,
             )
             SearchFilter.HASHTAGS -> SearchResults(
                 query = rawQuery.trim(),
@@ -369,6 +426,7 @@ object SearchEngine {
                 hashtags = matchedHashtags,
                 categories = emptyList(),
                 songs = emptyList(),
+                languageFilter = languageFilter,
             )
             SearchFilter.CATEGORIES -> SearchResults(
                 query = rawQuery.trim(),
@@ -378,13 +436,14 @@ object SearchEngine {
                 hashtags = emptyList(),
                 categories = matchedCategories,
                 songs = emptyList(),
+                languageFilter = languageFilter,
             )
         }
     }
 
     /**
      * Generates autocomplete/browse suggestions derived strictly from existing available
-     * videos, profiles, hashtags, music tracks, and the user's private recent search history.
+     * safe videos, profiles, hashtags, music tracks, and the user's private recent search history.
      */
     fun buildSuggestions(
         rawQuery: String,
@@ -394,23 +453,29 @@ object SearchEngine {
         recentHistory: List<SearchHistoryRecord> = emptyList(),
         maxItems: Int = 10,
         musicTracks: List<MusicTrackRecord> = emptyList(),
+        blockedVideoIds: Set<String> = emptySet(),
     ): List<SearchSuggestion> {
+        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(rawQuery)) return emptyList()
+
         val norm = normalizeQuery(rawQuery)
         val clean = stripPrefixes(norm)
+        val tokens = tokenize(rawQuery)
         val seen = linkedSetOf<String>()
         val out = mutableListOf<SearchSuggestion>()
 
         fun add(query: String, label: String, kind: SearchSuggestionKind) {
             if (out.size >= maxItems) return
+            if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) return
             val key = "${kind.name}:${query.lowercase()}"
             if (query.isNotBlank() && seen.add(key)) {
                 out += SearchSuggestion(query = query, label = label, kind = kind)
             }
         }
 
-        val creators = collectCreators(videos, profiles)
-        val hashtags = collectHashtags(videos, hashtagDocs)
-        val categories = collectCategories(videos)
+        val safeVideos = filterSafeVideos(videos, blockedVideoIds)
+        val creators = collectCreators(safeVideos, profiles)
+        val hashtags = collectHashtags(safeVideos, hashtagDocs)
+        val categories = collectCategories(safeVideos)
 
         if (clean.isEmpty()) {
             recentHistory.take(4).forEach { h ->
@@ -434,7 +499,7 @@ object SearchEngine {
             .forEach { h -> add(h.query.trim(), h.query.trim(), SearchSuggestionKind.RECENT) }
 
         musicTracks
-            .filter { it.active && songMatchesTokens(it, tokenize(rawQuery)) }
+            .filter { it.active && songMatchesTokens(it, tokens) }
             .take(3)
             .forEach { s ->
                 add(s.title, "${s.title} — ${s.singer}", SearchSuggestionKind.SONG)
@@ -442,7 +507,8 @@ object SearchEngine {
 
         creators
             .filter {
-                it.username.lowercase().contains(clean) || it.displayName.lowercase().contains(clean)
+                val hay = AppSafetyAndLanguageHelper.foldText("${it.username} ${it.displayName}")
+                AppSafetyAndLanguageHelper.haystackMatchesToken(hay, clean)
             }
             .take(4)
             .forEach { c ->
@@ -450,21 +516,21 @@ object SearchEngine {
             }
 
         hashtags
-            .filter { it.tag.contains(clean) }
+            .filter { AppSafetyAndLanguageHelper.haystackMatchesToken(it.tag, clean) }
             .take(4)
             .forEach { h ->
                 add("#${h.tag}", "#${h.tag}", SearchSuggestionKind.HASHTAG)
             }
 
         categories
-            .filter { it.category.lowercase().contains(clean) }
+            .filter { AppSafetyAndLanguageHelper.haystackMatchesToken(it.category.lowercase(), clean) }
             .take(3)
             .forEach { c ->
                 add(c.category, c.category, SearchSuggestionKind.CATEGORY)
             }
 
-        videos
-            .filter { it.caption.lowercase().contains(clean) }
+        safeVideos
+            .filter { videoMatchesTokens(it, tokens) }
             .take(3)
             .forEach { v ->
                 val shortCap = v.caption.substringBefore('#').trim().take(36)

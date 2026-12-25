@@ -1,14 +1,19 @@
 package com.example.ui.viewmodel
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import com.example.data.AdEventRecord
 import com.example.data.AdRecord
 import com.example.data.AdminEntryRecord
 import com.example.data.AppDownloadRecord
 import com.example.data.AppReleaseRecord
+import com.example.data.AppUpdateConfigRecord
 import com.example.data.CommentRecord
 import com.example.data.ControlAuditLogRecord
+import com.example.data.CopyrightClaimRecord
+import com.example.data.DeveloperEntryRecord
 import com.example.data.FeatureFlagRecord
 import com.example.data.FollowRecord
 import com.example.data.FraudFlagRecord
@@ -38,18 +43,46 @@ import com.example.data.WithdrawalRecord
 import com.example.data.unwrapFirestoreUiState
 import com.example.auth.refreshEmailVerificationStatus
 import com.example.auth.sendFirebaseEmailVerification
+import com.example.ui.util.AppSafetyAndLanguageHelper
+import com.example.ui.util.AppUpdateAndRoleHelper
 import com.example.ui.util.FeedAndSocialHelpers
+import com.example.ui.util.MediaPickerHelper
 import com.example.ui.util.PaginatedFeedSlice
 import com.example.ui.util.VideoPlaybackTelemetry
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+data class MusicLibrarySnapshot(
+    val tracks: List<MusicTrackRecord> = SeedCatalog.defaultFallbackMusicTracks,
+    val errorMessage: String? = null,
+    val usingFallback: Boolean = true,
+    val isLoading: Boolean = false,
+)
+
+fun formatMusicLoadError(error: Throwable): String {
+    val fsErr = generateSequence(error) { it.cause }
+        .filterIsInstance<FirebaseFirestoreException>()
+        .firstOrNull()
+    return if (fsErr != null) {
+        val detail = fsErr.localizedMessage?.takeIf { it.isNotBlank() } ?: fsErr.message.orEmpty()
+        "MusicTracks error (${fsErr.code}): ${detail.ifBlank { "Unable to read MusicTracks from Firestore." }}"
+    } else {
+        "MusicTracks error (${error::class.java.simpleName}): ${error.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to load music library."}"
+    }
+}
 
 sealed interface UploadState {
     data object Idle : UploadState
@@ -58,6 +91,9 @@ sealed interface UploadState {
         val videoId: String,
         val storageSynced: Boolean = false,
         val storageNote: String = "",
+        val copyrightFlagged: Boolean = false,
+        val copyrightMessage: String = "",
+        val copyrightClaimId: String = "",
     ) : UploadState
     data class Error(val message: String) : UploadState
 }
@@ -134,14 +170,23 @@ class AppViewModel(
             .unwrapFirestoreUiState("Failed to load feed")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val feedVideos: StateFlow<List<VideoRecord>> = approvedVideosRemote
-        .combine(MutableStateFlow(Unit)) { state, _ ->
-            val remote = (state as? UiState.Success)?.data.orEmpty().filter { it.status == "approved" }
-            val combined = if (remote.isNotEmpty()) remote + SeedCatalog.licensedPreviewVideos
-            else SeedCatalog.licensedPreviewVideos
-            FeedAndSocialHelpers.deduplicateVideos(combined)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.licensedPreviewVideos)
+    private val _locallyFlaggedAdultIds = MutableStateFlow<Set<String>>(emptySet())
+
+    val feedVideos: StateFlow<List<VideoRecord>> = combine(
+        approvedVideosRemote,
+        _locallyFlaggedAdultIds,
+    ) { state, flaggedIds ->
+        val remote = (state as? UiState.Success)?.data.orEmpty().filter { it.status == "approved" }
+        val combined = if (remote.isNotEmpty()) remote + SeedCatalog.licensedPreviewVideos
+        else SeedCatalog.licensedPreviewVideos
+        FeedAndSocialHelpers.deduplicateVideos(combined)
+            .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) }
+    }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            SeedCatalog.licensedPreviewVideos.filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it) },
+        )
 
     val paginatedFeedSlice: StateFlow<PaginatedFeedSlice> = combine(feedVideos, _feedPageCount) { all, pageCount ->
         FeedAndSocialHelpers.deduplicateAndPaginateVideos(
@@ -318,14 +363,68 @@ class AppViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultMilestones)
 
-    // Music Library (starts empty — strictly real Owner-added tracks; no fake songs)
-    val musicTracks: StateFlow<List<MusicTrackRecord>> =
+    // Music Library: shows Firestore MusicTracks when available; falls back to bundled sample
+    // tracks and surfaces the real Firestore error/empty notice instead of showing a blank list.
+    val musicLibraryState: StateFlow<MusicLibrarySnapshot> =
         repository.observeMusicTracks(activeOnly = true)
-            .unwrapFirestoreUiState("Failed to load music library")
-            .combine(MutableStateFlow(Unit)) { st, _ ->
-                (st as? UiState.Success)?.data.orEmpty()
+            .map { remote ->
+                if (remote.isNotEmpty()) {
+                    MusicLibrarySnapshot(
+                        tracks = remote,
+                        errorMessage = null,
+                        usingFallback = false,
+                    )
+                } else {
+                    MusicLibrarySnapshot(
+                        tracks = SeedCatalog.defaultFallbackMusicTracks,
+                        errorMessage = "Firestore MusicTracks collection has 0 active tracks. Showing built-in sample tracks.",
+                        usingFallback = true,
+                    )
+                }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .catch { error ->
+                val fsErr = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsErr == null && error is CancellationException) throw error
+                emit(
+                    MusicLibrarySnapshot(
+                        tracks = SeedCatalog.defaultFallbackMusicTracks,
+                        errorMessage = "${formatMusicLoadError(error)} Showing built-in sample tracks.",
+                        usingFallback = true,
+                    )
+                )
+            }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                MusicLibrarySnapshot(
+                    tracks = SeedCatalog.defaultFallbackMusicTracks,
+                    errorMessage = null,
+                    usingFallback = true,
+                    isLoading = true,
+                ),
+            )
+
+    val musicTracks: StateFlow<List<MusicTrackRecord>> =
+        musicLibraryState
+            .map { it.tracks.ifEmpty { SeedCatalog.defaultFallbackMusicTracks } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultFallbackMusicTracks)
+
+    val musicLoadError: StateFlow<String?> =
+        musicLibraryState
+            .map { it.errorMessage }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val usingFallbackMusic: StateFlow<Boolean> =
+        musicLibraryState
+            .map { it.usingFallback }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+
+    val musicLibraryLoading: StateFlow<Boolean> =
+        musicLibraryState
+            .map { it.isLoading }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
     val ownerMusicTracks: StateFlow<List<MusicTrackRecord>> =
         (if (isVerifiedOwner) repository.observeMusicTracks(activeOnly = false) else MutableStateFlow(emptyList()))
@@ -369,13 +468,44 @@ class AppViewModel(
             .combine(MutableStateFlow(Unit)) { st, _ -> (st as? UiState.Success)?.data }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
-    val ownerControlConfig: StateFlow<OwnerControlConfigRecord> =
-        (if (isVerifiedOwner) repository.observeOwnerControlConfig() else MutableStateFlow(OwnerSystemPolicies.defaultConfig()))
-            .unwrapFirestoreUiState("Failed to load Owner settings")
-            .combine(MutableStateFlow(Unit)) { st, _ ->
-                (st as? UiState.Success)?.data ?: OwnerSystemPolicies.defaultConfig()
+    private val _ownerSettingsError = MutableStateFlow<String?>(null)
+    val ownerSettingsError: StateFlow<String?> = _ownerSettingsError.asStateFlow()
+
+    private val _ownerSettingsSaving = MutableStateFlow(false)
+    val ownerSettingsSaving: StateFlow<Boolean> = _ownerSettingsSaving.asStateFlow()
+
+    private val _ownerConfigOverride = MutableStateFlow<OwnerControlConfigRecord?>(null)
+    private val _ownerConfigRetryNonce = MutableStateFlow(0)
+
+    private val remoteOwnerControlConfig: StateFlow<OwnerControlConfigRecord> =
+        combine(
+            repository.observeOwnerControlConfig()
+                .unwrapFirestoreUiState("Unable to load OwnerSettings/master"),
+            _ownerConfigRetryNonce,
+        ) { st, _ ->
+            when (st) {
+                is UiState.Success -> {
+                    if (_ownerConfigOverride.value == null) {
+                        _ownerSettingsError.value = null
+                    }
+                    st.data ?: OwnerSystemPolicies.defaultConfig()
+                }
+                is UiState.Error -> {
+                    // Only surface OwnerSettings read error to Owner so normal users don't see admin errors
+                    if (isVerifiedOwner) {
+                        _ownerSettingsError.value = "Load failed: ${st.message}"
+                    }
+                    OwnerSystemPolicies.defaultConfig()
+                }
+                is UiState.Loading -> OwnerSystemPolicies.defaultConfig()
             }
+        }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), OwnerSystemPolicies.defaultConfig())
+
+    val ownerControlConfig: StateFlow<OwnerControlConfigRecord> =
+        combine(remoteOwnerControlConfig, _ownerConfigOverride) { remote, override ->
+            override ?: remote
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), OwnerSystemPolicies.defaultConfig())
 
     val ownerPayments: StateFlow<List<OwnerPaymentRecord>> =
         (if (isVerifiedOwner) repository.observeOwnerPayments() else MutableStateFlow(emptyList()))
@@ -400,6 +530,119 @@ class AppViewModel(
             .unwrapFirestoreUiState("Failed to load ad events")
             .combine(MutableStateFlow(Unit)) { st, _ -> (st as? UiState.Success)?.data.orEmpty() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    // --- Developer Permission System (Owner full control; Developers only when active) ---
+    private val _developerError = MutableStateFlow<String?>(null)
+    val developerError: StateFlow<String?> = _developerError.asStateFlow()
+
+    val developersList: StateFlow<List<DeveloperEntryRecord>> =
+        (if (isVerifiedOwner) repository.observeDevelopers() else MutableStateFlow(emptyList()))
+            .unwrapFirestoreUiState("Failed to load Developers")
+            .combine(MutableStateFlow(Unit)) { st, _ ->
+                if (st is UiState.Error && isVerifiedOwner) {
+                    _developerError.value = st.message
+                }
+                (st as? UiState.Success)?.data.orEmpty()
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val myDeveloperAccess: StateFlow<DeveloperEntryRecord?> =
+        (if (isVerifiedOwner) {
+            flowOf<DeveloperEntryRecord?>(null)
+        } else {
+            repository.observeMyDeveloperAccess(currentUserId, currentUserEmail)
+                .catch { emit(null) }
+        }).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    val isPermittedDeveloper: StateFlow<Boolean> = myDeveloperAccess
+        .map { dev -> AppUpdateAndRoleHelper.canAccessDeveloperPanel(isVerifiedOwner, dev) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), isVerifiedOwner)
+
+    val canControlMonetization: StateFlow<Boolean> = myDeveloperAccess
+        .map { dev -> AppUpdateAndRoleHelper.canControlMonetization(isVerifiedOwner, dev) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), isVerifiedOwner)
+
+    val canControlFeatures: StateFlow<Boolean> = myDeveloperAccess
+        .map { dev -> AppUpdateAndRoleHelper.canControlFeatures(isVerifiedOwner, dev) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), isVerifiedOwner)
+
+    // --- App Update Notification System (All users read; Owner publishes) ---
+    private val _updatePublishError = MutableStateFlow<String?>(null)
+    val updatePublishError: StateFlow<String?> = _updatePublishError.asStateFlow()
+
+    private val _updatePublishBusy = MutableStateFlow(false)
+    val updatePublishBusy: StateFlow<Boolean> = _updatePublishBusy.asStateFlow()
+
+    private val _optionalUpdateDismissedThisSession = MutableStateFlow(false)
+    val optionalUpdateDismissedThisSession: StateFlow<Boolean> = _optionalUpdateDismissedThisSession.asStateFlow()
+
+    val appUpdateConfig: StateFlow<AppUpdateConfigRecord?> =
+        repository.observeAppUpdateConfig()
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    // --- Open reports for adult/sexual safety filtering across feed, trending & search ---
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val devVisibleReports: StateFlow<List<ReportRecord>> = isPermittedDeveloper
+        .flatMapLatest { allowed ->
+            if (allowed) repository.observeAllReports()
+                .unwrapFirestoreUiState("Failed to load reports")
+                .map { (it as? UiState.Success)?.data.orEmpty() }
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val flaggedAdultVideoIds: StateFlow<Set<String>> = combine(
+        allReports,
+        devVisibleReports,
+        _locallyFlaggedAdultIds,
+    ) { ownerReps, devReps, localIds ->
+        val openAdultIds = (ownerReps + devReps)
+            .filter {
+                it.targetType.equals("video", ignoreCase = true) &&
+                    it.status != "resolved" &&
+                    it.targetId.isNotBlank() &&
+                    AppSafetyAndLanguageHelper.isReportAdultOrSexual(it.reason)
+            }
+            .map { it.targetId }
+            .toSet()
+        openAdultIds + localIds
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    // --- Internal Stolen-Video Copyright Claims ---
+    private val _copyrightError = MutableStateFlow<String?>(null)
+    val copyrightError: StateFlow<String?> = _copyrightError.asStateFlow()
+
+    val myCopyrightClaims: StateFlow<List<CopyrightClaimRecord>> =
+        combine(
+            repository.observeMyCopyrightClaimsAsOriginal(currentUserId)
+                .unwrapFirestoreUiState("Failed to load copyright claims on your videos"),
+            repository.observeMyCopyrightClaimsAsDuplicate(currentUserId)
+                .unwrapFirestoreUiState("Failed to load copyright claims on your uploads"),
+        ) { asOrig, asDup ->
+            val err = (asOrig as? UiState.Error)?.message ?: (asDup as? UiState.Error)?.message
+            if (err != null) _copyrightError.value = err
+            val list = ((asOrig as? UiState.Success)?.data.orEmpty() +
+                (asDup as? UiState.Success)?.data.orEmpty())
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            list
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ownerCopyrightClaims: StateFlow<List<CopyrightClaimRecord>> = isPermittedDeveloper
+        .flatMapLatest { allowed ->
+            if (allowed) repository.observeAllCopyrightClaims()
+                .unwrapFirestoreUiState("Failed to load CopyrightClaims")
+                .map { st ->
+                    if (st is UiState.Error && allowed) {
+                        _copyrightError.value = st.message
+                    }
+                    (st as? UiState.Success)?.data.orEmpty()
+                }
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
 
     init {
@@ -524,6 +767,10 @@ class AppViewModel(
     }
 
     fun toggleLike(videoId: String) {
+        if (!ownerControlConfig.value.likesEnabled && !isVerifiedOwner) {
+            showToast("Likes are currently turned OFF by the Owner.")
+            return
+        }
         if (videoId.isBlank() || !inFlightLikes.add(videoId)) return
         val liked = videoId in likedVideoIds.value
         val isApproved = feedVideos.value.any { it.id == videoId && it.status == "approved" }
@@ -567,6 +814,10 @@ class AppViewModel(
     }
 
     fun toggleCommentLike(commentId: String) {
+        if (!ownerControlConfig.value.likesEnabled && !isVerifiedOwner) {
+            showToast("Likes are currently turned OFF by the Owner.")
+            return
+        }
         if (commentId.isBlank() || commentId.startsWith("temp_") || !inFlightCommentLikes.add(commentId)) return
         val liked = commentId in likedCommentIds.value
         viewModelScope.launch {
@@ -604,6 +855,10 @@ class AppViewModel(
     }
 
     fun postComment(videoId: String, body: String, parentCommentId: String = "") {
+        if (!ownerControlConfig.value.commentsEnabled && !isVerifiedOwner) {
+            showToast("Comments are currently turned OFF by the Owner.")
+            return
+        }
         val clean = body.trim()
         if (clean.isEmpty()) return
         val me = (currentUser.value as? UiState.Success)?.data
@@ -640,6 +895,10 @@ class AppViewModel(
     }
 
     fun recordShare(videoId: String) {
+        if (!ownerControlConfig.value.sharingEnabled && !isVerifiedOwner) {
+            showToast("Sharing is currently turned OFF by the Owner.")
+            return
+        }
         viewModelScope.launch {
             val res = repository.incrementShareCount(videoId)
             if (res.isFailure) {
@@ -681,7 +940,16 @@ class AppViewModel(
         musicId: String = _selectedMusicForUpload.value?.id.orEmpty(),
         songTitle: String = _selectedMusicForUpload.value?.title.orEmpty(),
         singerName: String = _selectedMusicForUpload.value?.singer.orEmpty(),
+        fileName: String = "",
+        context: Context? = null,
     ) {
+        if (!ownerControlConfig.value.videoUploadsEnabled && !isVerifiedOwner) {
+            val msg = "Video uploads are currently paused by the Owner."
+            _uploadState.value = UploadState.Error(msg)
+            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg")
+            showToast(msg)
+            return
+        }
         val isPhoto = mediaType.equals("photo", ignoreCase = true)
         if (!isPhoto) {
             val durErr = com.example.data.FirebaseStorageHelper.validateVideoDuration(durationSec)
@@ -699,51 +967,74 @@ class AppViewModel(
         _videoTelemetry.value = _videoTelemetry.value.copy(
             lastUploadStatus = "Uploading $label…",
         )
+        val appContext = context?.applicationContext
         viewModelScope.launch {
-            val res = repository.submitPendingVideo(
-                creatorUsername = me?.username ?: currentUserEmail.substringBefore("@"),
-                creatorDisplayName = me?.displayName ?: currentUserDisplayName,
-                caption = caption,
-                languageCode = languageCode,
-                category = category,
-                hashtagsInput = hashtags,
-                posterKey = posterKey,
-                downloadAllowed = downloadAllowed,
-                videoUriHint = videoUriHint,
-                mediaType = mediaType,
-                mimeType = mimeType,
-                sizeBytes = sizeBytes,
-                durationSec = if (isPhoto) 0L else durationSec,
-                musicId = musicId,
-                songTitle = songTitle,
-                singerName = singerName,
-                onProgress = { progress, stage ->
-                    _uploadState.value = UploadState.Uploading(progress = progress, stage = stage)
-                },
-            )
-            if (res.isSuccess) {
-                val outcome = res.getOrThrow()
-                _selectedMusicForUpload.value = null
-                _uploadState.value = UploadState.Success(
-                    videoId = outcome.videoId,
-                    storageSynced = outcome.storageSynced,
-                    storageNote = outcome.storageNote,
+            try {
+                val res = repository.submitPendingVideo(
+                    creatorUsername = me?.username ?: currentUserEmail.substringBefore("@"),
+                    creatorDisplayName = me?.displayName ?: currentUserDisplayName,
+                    caption = caption,
+                    languageCode = languageCode,
+                    category = category,
+                    hashtagsInput = hashtags,
+                    posterKey = posterKey,
+                    downloadAllowed = downloadAllowed,
+                    videoUriHint = videoUriHint,
+                    mediaType = mediaType,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes,
+                    durationSec = if (isPhoto) 0L else durationSec,
+                    musicId = musicId,
+                    songTitle = songTitle,
+                    singerName = singerName,
+                    onProgress = { progress, stage ->
+                        _uploadState.value = UploadState.Uploading(progress = progress, stage = stage)
+                    },
+                    fileName = fileName,
+                    appContext = appContext,
+                    copyrightCheckEnabled = ownerControlConfig.value.copyrightCheckEnabled,
                 )
-                val statusText = if (outcome.storageSynced) {
-                    "Uploaded & synced to cloud (pending) · ID: ${outcome.videoId}"
+                if (res.isSuccess) {
+                    val outcome = res.getOrThrow()
+                    _selectedMusicForUpload.value = null
+                    _uploadState.value = UploadState.Success(
+                        videoId = outcome.videoId,
+                        storageSynced = outcome.storageSynced,
+                        storageNote = outcome.storageNote,
+                        copyrightFlagged = outcome.copyrightFlagged,
+                        copyrightMessage = outcome.copyrightMessage,
+                        copyrightClaimId = outcome.copyrightClaimId,
+                    )
+                    val statusText = when {
+                        outcome.copyrightFlagged -> "Copyright Claim - Under Review · ID: ${outcome.videoId}"
+                        outcome.storageSynced -> "Uploaded & synced to cloud (pending) · ID: ${outcome.videoId}"
+                        else -> "Saved locally — NOT synced to cloud (pending) · ID: ${outcome.videoId}"
+                    }
+                    _videoTelemetry.value = _videoTelemetry.value.copy(
+                        uploadedThisSession = outcome.storageSynced,
+                        lastUploadStatus = statusText,
+                    )
+                    showToast(
+                        when {
+                            outcome.copyrightFlagged -> "Copyright Claim - Under Review. Video is NOT public."
+                            outcome.storageSynced -> "Uploaded & synced to cloud (pending Owner approval)"
+                            else -> "Saved metadata only — NOT uploaded to cloud. Check Storage bucket or limits."
+                        }
+                    )
                 } else {
-                    "Saved locally — NOT synced to cloud (pending) · ID: ${outcome.videoId}"
+                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed. Please check connection and try again.") }
+                        ?: "Upload failed. Please check connection and try again."
+                    _uploadState.value = UploadState.Error(err)
+                    _videoTelemetry.value = _videoTelemetry.value.copy(
+                        lastUploadStatus = "Upload failed: $err",
+                        errorMessage = err,
+                    )
+                    showToast(err)
                 }
-                _videoTelemetry.value = _videoTelemetry.value.copy(
-                    uploadedThisSession = outcome.storageSynced,
-                    lastUploadStatus = statusText,
-                )
-                showToast(
-                    if (outcome.storageSynced) "Uploaded & synced to cloud (pending Owner approval)"
-                    else "Saved metadata only — NOT uploaded to cloud. Check Storage bucket or limits."
-                )
-            } else {
-                val err = res.exceptionOrNull()?.localizedMessage ?: "Upload failed. Please check connection and try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Unexpected upload error.")
                 _uploadState.value = UploadState.Error(err)
                 _videoTelemetry.value = _videoTelemetry.value.copy(
                     lastUploadStatus = "Upload failed: $err",
@@ -770,15 +1061,34 @@ class AppViewModel(
         sizeBytes: Long,
         onProgress: (Float) -> Unit = {},
         onComplete: (Boolean, String) -> Unit = { _, _ -> },
+        fileName: String = "",
+        context: Context? = null,
     ) {
+        val appContext = context?.applicationContext
         viewModelScope.launch {
-            val res = repository.uploadMyAvatar(localUriString, mimeType, sizeBytes, onProgress)
-            if (res.isSuccess) {
-                val out = res.getOrThrow()
-                showToast("Profile photo uploaded & synced.")
-                onComplete(true, out.avatarUrl)
-            } else {
-                val msg = res.exceptionOrNull()?.localizedMessage ?: "Profile photo upload failed."
+            try {
+                val res = repository.uploadMyAvatar(
+                    localUriString = localUriString,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes,
+                    onProgress = onProgress,
+                    fileName = fileName,
+                    appContext = appContext,
+                )
+                if (res.isSuccess) {
+                    val out = res.getOrThrow()
+                    showToast("Profile photo uploaded & synced.")
+                    onComplete(true, out.avatarUrl)
+                } else {
+                    val msg = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Profile photo upload failed.") }
+                        ?: "Profile photo upload failed."
+                    showToast(msg)
+                    onComplete(false, msg)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = MediaPickerHelper.formatUploadThrowable(t, "Profile photo upload failed.")
                 showToast(msg)
                 onComplete(false, msg)
             }
@@ -940,6 +1250,16 @@ class AppViewModel(
         }
     }
 
+    fun clearOwnerSettingsError() {
+        _ownerSettingsError.value = null
+    }
+
+    fun retryOwnerSettingsSync() {
+        _ownerSettingsError.value = null
+        _ownerConfigOverride.value = null
+        _ownerConfigRetryNonce.value = _ownerConfigRetryNonce.value + 1
+    }
+
     fun updateOwnerConfig(
         next: OwnerControlConfigRecord,
         auditAction: String,
@@ -947,12 +1267,98 @@ class AppViewModel(
         newSummary: String,
     ) {
         if (!isVerifiedOwner) {
-            showToast("Owner authorization required.")
+            val msg = "Owner authorization required (signed in as '$currentUserEmail'; expected '${SeedCatalog.OWNER_EMAIL}')."
+            _ownerSettingsError.value = msg
+            showToast(msg)
+            return
+        }
+        // Optimistically display the Owner's selected value and do NOT silently revert to OFF on error.
+        _ownerConfigOverride.value = next
+        _ownerSettingsError.value = null
+        _ownerSettingsSaving.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.saveOwnerControlConfig(next, auditAction, prevSummary, newSummary)
+                if (res.isSuccess) {
+                    _ownerSettingsError.value = null
+                    _ownerConfigOverride.value = null
+                    showToast("Owner setting saved & logged")
+                } else {
+                    val errText = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Unable to save OwnerSettings/master to Firestore.")
+                    } ?: "Unable to save OwnerSettings/master to Firestore."
+                    _ownerSettingsError.value = "Save failed (kept locally, NOT saved to Firestore): $errText"
+                    showToast("Owner setting save failed: $errText")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val errText = MediaPickerHelper.formatUploadThrowable(t, "Unexpected error saving Owner settings.")
+                _ownerSettingsError.value = "Save failed (kept locally, NOT saved to Firestore): $errText"
+                showToast("Owner setting save failed: $errText")
+            } finally {
+                _ownerSettingsSaving.value = false
+            }
+        }
+    }
+
+    fun clearCopyrightError() {
+        _copyrightError.value = null
+    }
+
+    fun submitCopyrightAppeal(claimId: String, appealMessage: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            try {
+                val res = repository.submitCopyrightAppeal(claimId, appealMessage)
+                if (res.isSuccess) {
+                    _copyrightError.value = null
+                    showToast("Appeal sent to Owner for review.")
+                    onDone(true, "Appeal submitted.")
+                } else {
+                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Appeal failed.") } ?: "Appeal failed."
+                    _copyrightError.value = err
+                    showToast(err)
+                    onDone(false, err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Appeal failed.")
+                _copyrightError.value = err
+                showToast(err)
+                onDone(false, err)
+            }
+        }
+    }
+
+    fun resolveCopyrightClaim(claim: CopyrightClaimRecord, approveClaim: Boolean, ownerNote: String = "") {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can approve or reject copyright claims."
+            _copyrightError.value = msg
+            showToast(msg)
             return
         }
         viewModelScope.launch {
-            val res = repository.saveOwnerControlConfig(next, auditAction, prevSummary, newSummary)
-            showToast(if (res.isSuccess) "Owner setting saved & logged" else res.exceptionOrNull()?.localizedMessage ?: "Setting update failed")
+            try {
+                val res = repository.resolveCopyrightClaim(claim, approveClaim, ownerNote)
+                if (res.isSuccess) {
+                    _copyrightError.value = null
+                    showToast(
+                        if (approveClaim) "Claim approved — duplicate video blocked & both creators notified."
+                        else "Claim rejected — duplicate video approved & made public."
+                    )
+                } else {
+                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Could not resolve claim.") } ?: "Could not resolve claim."
+                    _copyrightError.value = err
+                    showToast(err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Could not resolve claim.")
+                _copyrightError.value = err
+                showToast(err)
+            }
         }
     }
 
@@ -1087,33 +1493,44 @@ class AppViewModel(
         title: String,
         description: String,
         onProgress: (Float) -> Unit = {},
+        context: Context? = null,
         onComplete: (Boolean, String, Boolean) -> Unit = { _, _, _ -> },
     ) {
         if (!isVerifiedOwner) {
             onComplete(false, "Owner authorization required.", false)
             return
         }
+        val appContext = context?.applicationContext
         viewModelScope.launch {
-            val res = repository.uploadOwnerMediaRecord(
-                fileName = fileName,
-                mediaType = mediaType,
-                mimeType = mimeType,
-                sizeBytes = sizeBytes,
-                localUriHint = localUriHint,
-                title = title,
-                description = description,
-                active = false,
-                onProgress = onProgress,
-            )
-            if (res.isSuccess) {
-                val outcome = res.getOrThrow()
-                showToast(
-                    if (outcome.storageSynced) "Owner media synced to Firebase Storage (inactive by default)."
-                    else "Media record saved (inactive). ${outcome.storageNote}"
+            try {
+                val res = repository.uploadOwnerMediaRecord(
+                    fileName = fileName,
+                    mediaType = mediaType,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes,
+                    localUriHint = localUriHint,
+                    title = title,
+                    description = description,
+                    active = false,
+                    onProgress = onProgress,
+                    appContext = appContext,
                 )
-                onComplete(true, outcome.mediaId, outcome.storageSynced)
-            } else {
-                val msg = res.exceptionOrNull()?.localizedMessage ?: "Upload failed."
+                if (res.isSuccess) {
+                    val outcome = res.getOrThrow()
+                    showToast(
+                        if (outcome.storageSynced) "Owner media synced to Firebase Storage (inactive by default)."
+                        else "Media record saved (inactive). ${outcome.storageNote}"
+                    )
+                    onComplete(true, outcome.mediaId, outcome.storageSynced)
+                } else {
+                    val msg = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed.") } ?: "Upload failed."
+                    showToast(msg)
+                    onComplete(false, msg, false)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = MediaPickerHelper.formatUploadThrowable(t, "Upload failed.")
                 showToast(msg)
                 onComplete(false, msg, false)
             }
@@ -1228,38 +1645,49 @@ class AppViewModel(
         copyrightConfirmed: Boolean,
         active: Boolean = true,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
+        context: Context? = null,
         onComplete: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         if (!isVerifiedOwner) {
             onComplete(false, "Only the authorized Owner can manage the music library.")
             return
         }
+        val appContext = context?.applicationContext
         viewModelScope.launch {
-            val res = repository.addMusicTrack(
-                title = title,
-                singer = singer,
-                languageCode = languageCode,
-                languageName = languageName,
-                category = category,
-                durationSec = durationSec,
-                audioUriOrUrl = audioUriOrUrl,
-                audioMimeType = audioMimeType,
-                audioSizeBytes = audioSizeBytes,
-                coverUriOrUrl = coverUriOrUrl,
-                coverMimeType = coverMimeType,
-                coverSizeBytes = coverSizeBytes,
-                licenseNote = licenseNote,
-                copyrightConfirmed = copyrightConfirmed,
-                active = active,
-                onProgress = onProgress,
-            )
-            if (res.isSuccess) {
-                val (id, synced) = res.getOrThrow()
-                val msg = if (synced) "Song added & synced to Music Library." else "Song metadata saved (audio URL not cloud-synced)."
-                showToast(msg)
-                onComplete(true, id)
-            } else {
-                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to add song."
+            try {
+                val res = repository.addMusicTrack(
+                    title = title,
+                    singer = singer,
+                    languageCode = languageCode,
+                    languageName = languageName,
+                    category = category,
+                    durationSec = durationSec,
+                    audioUriOrUrl = audioUriOrUrl,
+                    audioMimeType = audioMimeType,
+                    audioSizeBytes = audioSizeBytes,
+                    coverUriOrUrl = coverUriOrUrl,
+                    coverMimeType = coverMimeType,
+                    coverSizeBytes = coverSizeBytes,
+                    licenseNote = licenseNote,
+                    copyrightConfirmed = copyrightConfirmed,
+                    active = active,
+                    onProgress = onProgress,
+                    appContext = appContext,
+                )
+                if (res.isSuccess) {
+                    val (id, synced) = res.getOrThrow()
+                    val msg = if (synced) "Song added & synced to Music Library." else "Song metadata saved (audio URL not cloud-synced)."
+                    showToast(msg)
+                    onComplete(true, id)
+                } else {
+                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Failed to add song.") } ?: "Failed to add song."
+                    showToast(err)
+                    onComplete(false, err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Failed to add song.")
                 showToast(err)
                 onComplete(false, err)
             }
@@ -1284,37 +1712,48 @@ class AppViewModel(
         copyrightConfirmed: Boolean,
         active: Boolean,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
+        context: Context? = null,
         onComplete: (Boolean, String) -> Unit = { _, _ -> },
     ) {
         if (!isVerifiedOwner) {
             onComplete(false, "Only the authorized Owner can edit music tracks.")
             return
         }
+        val appContext = context?.applicationContext
         viewModelScope.launch {
-            val res = repository.updateMusicTrack(
-                track = track,
-                title = title,
-                singer = singer,
-                languageCode = languageCode,
-                languageName = languageName,
-                category = category,
-                durationSec = durationSec,
-                audioUriOrUrl = audioUriOrUrl,
-                audioMimeType = audioMimeType,
-                audioSizeBytes = audioSizeBytes,
-                coverUriOrUrl = coverUriOrUrl,
-                coverMimeType = coverMimeType,
-                coverSizeBytes = coverSizeBytes,
-                licenseNote = licenseNote,
-                copyrightConfirmed = copyrightConfirmed,
-                active = active,
-                onProgress = onProgress,
-            )
-            if (res.isSuccess) {
-                showToast("Song updated & logged.")
-                onComplete(true, track.id)
-            } else {
-                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to update song."
+            try {
+                val res = repository.updateMusicTrack(
+                    track = track,
+                    title = title,
+                    singer = singer,
+                    languageCode = languageCode,
+                    languageName = languageName,
+                    category = category,
+                    durationSec = durationSec,
+                    audioUriOrUrl = audioUriOrUrl,
+                    audioMimeType = audioMimeType,
+                    audioSizeBytes = audioSizeBytes,
+                    coverUriOrUrl = coverUriOrUrl,
+                    coverMimeType = coverMimeType,
+                    coverSizeBytes = coverSizeBytes,
+                    licenseNote = licenseNote,
+                    copyrightConfirmed = copyrightConfirmed,
+                    active = active,
+                    onProgress = onProgress,
+                    appContext = appContext,
+                )
+                if (res.isSuccess) {
+                    showToast("Song updated & logged.")
+                    onComplete(true, track.id)
+                } else {
+                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Failed to update song.") } ?: "Failed to update song."
+                    showToast(err)
+                    onComplete(false, err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Failed to update song.")
                 showToast(err)
                 onComplete(false, err)
             }
@@ -1353,6 +1792,370 @@ class AppViewModel(
                 if (res.isSuccess) "Removed \"${track.title}\" from Music Library."
                 else res.exceptionOrNull()?.localizedMessage ?: "Failed to remove song."
             )
+        }
+    }
+
+    // --- App Update Actions ---
+
+    fun dismissOptionalUpdateDialog() {
+        _optionalUpdateDismissedThisSession.value = true
+    }
+
+    fun clearUpdatePublishError() {
+        _updatePublishError.value = null
+    }
+
+    fun publishAppUpdate(
+        versionCode: Long,
+        versionName: String,
+        updateMessage: String,
+        downloadUrl: String,
+        mandatory: Boolean,
+        notifyAllUsers: Boolean,
+        enabled: Boolean = true,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can publish app updates."
+            _updatePublishError.value = msg
+            onComplete(false, msg)
+            return
+        }
+        _updatePublishBusy.value = true
+        _updatePublishError.value = null
+        viewModelScope.launch {
+            try {
+                val res = repository.publishAppUpdate(
+                    versionCode = versionCode,
+                    versionName = versionName,
+                    updateMessage = updateMessage,
+                    downloadUrl = downloadUrl,
+                    mandatory = mandatory,
+                    notifyAllUsers = notifyAllUsers,
+                    enabled = enabled,
+                )
+                if (res.isSuccess) {
+                    val count = res.getOrDefault(0)
+                    val msg = if (notifyAllUsers) {
+                        "Update v$versionName published & sent to $count user(s) in-app."
+                    } else {
+                        "Update v$versionName published."
+                    }
+                    showToast(msg)
+                    onComplete(true, msg)
+                } else {
+                    val err = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Failed to publish update.")
+                    } ?: "Failed to publish update."
+                    _updatePublishError.value = err
+                    showToast(err)
+                    onComplete(false, err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Failed to publish update.")
+                _updatePublishError.value = err
+                showToast(err)
+                onComplete(false, err)
+            } finally {
+                _updatePublishBusy.value = false
+            }
+        }
+    }
+
+    // --- Developer Permission Actions ---
+
+    fun clearDeveloperError() {
+        _developerError.value = null
+    }
+
+    fun addDeveloper(
+        emailOrUsername: String,
+        label: String,
+        allowMonetizationControl: Boolean,
+        allowFeatureControls: Boolean = false,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can add Developers."
+            _developerError.value = msg
+            onComplete(false, msg)
+            return
+        }
+        _developerError.value = null
+        viewModelScope.launch {
+            try {
+                val res = repository.addDeveloperByEmailOrUsername(
+                    rawInput = emailOrUsername,
+                    label = label,
+                    allowMonetizationControl = allowMonetizationControl,
+                    allowFeatureControls = allowFeatureControls,
+                )
+                if (res.isSuccess) {
+                    val dev = res.getOrThrow()
+                    val who = dev.email.ifBlank { "@${dev.username}" }
+                    val msg = "Developer access granted to $who."
+                    showToast(msg)
+                    onComplete(true, msg)
+                } else {
+                    val err = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Failed to add Developer.")
+                    } ?: "Failed to add Developer."
+                    _developerError.value = err
+                    showToast(err)
+                    onComplete(false, err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Failed to add Developer.")
+                _developerError.value = err
+                showToast(err)
+                onComplete(false, err)
+            }
+        }
+    }
+
+    fun setDeveloperMonetizationAllowed(dev: DeveloperEntryRecord, allow: Boolean) {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can change Developer permissions."
+            _developerError.value = msg
+            showToast(msg)
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.updateDeveloperMonetizationPermission(dev, allow)
+            if (res.isSuccess) {
+                _developerError.value = null
+                showToast(
+                    if (allow) "Monetization toggle allowed for ${dev.email.ifBlank { dev.username }}."
+                    else "Monetization toggle locked for ${dev.email.ifBlank { dev.username }}."
+                )
+            } else {
+                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to update Developer permission."
+                _developerError.value = err
+                showToast(err)
+            }
+        }
+    }
+
+    fun removeDeveloper(dev: DeveloperEntryRecord) {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can remove Developers."
+            _developerError.value = msg
+            showToast(msg)
+            return
+        }
+        if (AppUpdateAndRoleHelper.isProtectedOwnerEntry(dev)) {
+            _developerError.value = "Owner cannot be removed."
+            showToast("Owner cannot be removed.")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.removeDeveloper(dev)
+            if (res.isSuccess) {
+                _developerError.value = null
+                showToast("Developer access removed for ${dev.email.ifBlank { dev.username }}.")
+            } else {
+                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to remove Developer."
+                _developerError.value = err
+                showToast(err)
+            }
+        }
+    }
+
+    fun toggleMonetizationForRole(enabled: Boolean) {
+        val current = ownerControlConfig.value
+        if (isVerifiedOwner) {
+            updateOwnerConfig(
+                next = current.copy(
+                    monetizationEnabled = enabled,
+                    monetizationStatus = if (enabled) "on" else "off",
+                ),
+                auditAction = "toggle_monetization",
+                prevSummary = if (current.monetizationEnabled) "on" else "off",
+                newSummary = if (enabled) "on" else "off",
+            )
+            return
+        }
+        if (!canControlMonetization.value) {
+            val msg = "Only the Owner (or a Developer with Monetization permission) can change this switch."
+            _ownerSettingsError.value = msg
+            showToast(msg)
+            return
+        }
+        _ownerConfigOverride.value = current.copy(
+            monetizationEnabled = enabled,
+            monetizationStatus = if (enabled) "on" else "off",
+        )
+        _ownerSettingsError.value = null
+        _ownerSettingsSaving.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.saveMonetizationSwitchAsDeveloper(enabled)
+                if (res.isSuccess) {
+                    _ownerConfigOverride.value = null
+                    showToast("Monetization turned ${if (enabled) "ON" else "OFF"}.")
+                } else {
+                    val err = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Could not update monetization switch.")
+                    } ?: "Could not update monetization switch."
+                    _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                    showToast(err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Could not update monetization switch.")
+                _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                showToast(err)
+            } finally {
+                _ownerSettingsSaving.value = false
+            }
+        }
+    }
+
+    fun setDeveloperFeatureControlAllowed(dev: DeveloperEntryRecord, allow: Boolean) {
+        if (!isVerifiedOwner) {
+            val msg = "Only the verified Owner can change Developer permissions."
+            _developerError.value = msg
+            showToast(msg)
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.updateDeveloperFeaturePermission(dev, allow)
+            if (res.isSuccess) {
+                _developerError.value = null
+                showToast(
+                    if (allow) "Feature controls allowed for ${dev.email.ifBlank { dev.username }}."
+                    else "Feature controls locked for ${dev.email.ifBlank { dev.username }}."
+                )
+            } else {
+                val err = res.exceptionOrNull()?.localizedMessage ?: "Failed to update Developer permission."
+                _developerError.value = err
+                showToast(err)
+            }
+        }
+    }
+
+    fun toggleFeatureSwitchForRole(fieldKey: String, enabled: Boolean, label: String = fieldKey) {
+        val current = ownerControlConfig.value
+        val updated = when (fieldKey) {
+            "musicLibraryEnabled" -> current.copy(musicLibraryEnabled = enabled)
+            "videoUploadsEnabled" -> current.copy(videoUploadsEnabled = enabled)
+            "commentsEnabled" -> current.copy(commentsEnabled = enabled)
+            "likesEnabled" -> current.copy(likesEnabled = enabled)
+            "sharingEnabled" -> current.copy(sharingEnabled = enabled)
+            "notificationsEnabled" -> current.copy(notificationsEnabled = enabled)
+            "appUpdatesEnabled" -> current.copy(appUpdatesEnabled = enabled)
+            "downloadsEnabled" -> current.copy(downloadsEnabled = enabled)
+            "spellCheckEnabled" -> current.copy(spellCheckEnabled = enabled)
+            "creatorCenterEnabled" -> current.copy(creatorCenterEnabled = enabled)
+            "copyrightCheckEnabled" -> current.copy(copyrightCheckEnabled = enabled)
+            "safeSearchEnabled" -> current.copy(safeSearchEnabled = enabled)
+            else -> {
+                showToast("Unknown feature control: $fieldKey")
+                return
+            }
+        }
+        if (isVerifiedOwner) {
+            updateOwnerConfig(
+                next = updated,
+                auditAction = "toggle_$fieldKey",
+                prevSummary = if (enabled) "off" else "on",
+                newSummary = if (enabled) "on" else "off",
+            )
+            return
+        }
+        if (!canControlFeatures.value) {
+            val msg = "Only the Owner (or a Developer granted Feature Control permission) can toggle $label."
+            _ownerSettingsError.value = msg
+            showToast(msg)
+            return
+        }
+        _ownerConfigOverride.value = updated
+        _ownerSettingsError.value = null
+        _ownerSettingsSaving.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.saveFeatureToggleAsDeveloper(fieldKey, enabled)
+                if (res.isSuccess) {
+                    _ownerConfigOverride.value = null
+                    showToast("$label turned ${if (enabled) "ON" else "OFF"}.")
+                } else {
+                    val err = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Could not update $label.")
+                    } ?: "Could not update $label."
+                    _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                    showToast(err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Could not update $label.")
+                _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                showToast(err)
+            } finally {
+                _ownerSettingsSaving.value = false
+            }
+        }
+    }
+
+    fun toggleMonetizationGroupSwitchForRole(fieldKey: String, enabled: Boolean, label: String = fieldKey) {
+        val current = ownerControlConfig.value
+        val updated = when (fieldKey) {
+            "monetizationEnabled" -> current.copy(
+                monetizationEnabled = enabled,
+                monetizationStatus = if (enabled) "on" else "off",
+            )
+            "advertisementsEnabled" -> current.copy(advertisementsEnabled = enabled)
+            "creatorPaymentsEnabled" -> current.copy(creatorPaymentsEnabled = enabled)
+            else -> {
+                showToast("Unknown monetization control: $fieldKey")
+                return
+            }
+        }
+        if (isVerifiedOwner) {
+            updateOwnerConfig(
+                next = updated,
+                auditAction = "toggle_$fieldKey",
+                prevSummary = if (enabled) "off" else "on",
+                newSummary = if (enabled) "on" else "off",
+            )
+            return
+        }
+        if (!canControlMonetization.value) {
+            val msg = "Only the Owner (or a Developer granted Monetization permission) can toggle $label."
+            _ownerSettingsError.value = msg
+            showToast(msg)
+            return
+        }
+        _ownerConfigOverride.value = updated
+        _ownerSettingsError.value = null
+        _ownerSettingsSaving.value = true
+        viewModelScope.launch {
+            try {
+                val res = repository.saveMonetizationFieldAsDeveloper(fieldKey, enabled)
+                if (res.isSuccess) {
+                    _ownerConfigOverride.value = null
+                    showToast("$label turned ${if (enabled) "ON" else "OFF"}.")
+                } else {
+                    val err = res.exceptionOrNull()?.let {
+                        MediaPickerHelper.formatUploadThrowable(it, "Could not update $label.")
+                    } ?: "Could not update $label."
+                    _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                    showToast(err)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val err = MediaPickerHelper.formatUploadThrowable(t, "Could not update $label.")
+                _ownerSettingsError.value = "Save failed (NOT reverted): $err"
+                showToast(err)
+            } finally {
+                _ownerSettingsSaving.value = false
+            }
         }
     }
 }

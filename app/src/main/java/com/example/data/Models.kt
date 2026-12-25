@@ -78,6 +78,39 @@ data class VideoRecord(
     val savesCount: Long = 0L,
     val sharesCount: Long = 0L,
     val licenseVerified: Boolean = false,
+    val frameHashes: List<String> = emptyList(),
+    val audioHash: String = "",
+    val copyrightStatus: String = "clear", // clear, under_review, blocked, cleared
+    val copyrightClaimId: String = "",
+    val copyrightOriginalVideoId: String = "",
+    val copyrightOriginalUserId: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+// 3a. CopyrightClaims (Internal stolen-video re-upload review only; NO song-only claims)
+@Keep
+@IgnoreExtraProperties
+data class CopyrightClaimRecord(
+    @DocumentId val id: String = "",
+    val originalVideoId: String = "",
+    val originalUserId: String = "",
+    val originalCreatorUsername: String = "",
+    val originalCaption: String = "",
+    val originalDurationSec: Long = 0L,
+    val duplicateVideoId: String = "",
+    val duplicateUserId: String = "",
+    val duplicateCreatorUsername: String = "",
+    val duplicateCaption: String = "",
+    val duplicateDurationSec: Long = 0L,
+    val frameSimilarityPct: Long = 0L,
+    val audioMatched: Boolean = false,
+    val durationMatched: Boolean = false,
+    val status: String = "under_review", // under_review, approved, rejected
+    val appealMessage: String = "",
+    @ServerTimestamp val appealSubmittedAt: Timestamp? = null,
+    val ownerDecisionNote: String = "",
+    val reviewedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -553,6 +586,19 @@ data class OwnerControlConfigRecord(
     val adEndTime: String = "",
     val adDailyCampaignLimit: Long = 0L,
     val adTotalCampaignLimit: Long = 0L,
+    // Complete Owner ON/OFF Feature Controls (safe defaults: Ads/Monetization/Payments/CreatorCenter OFF; existing core features ON)
+    val musicLibraryEnabled: Boolean = true,
+    val videoUploadsEnabled: Boolean = true,
+    val commentsEnabled: Boolean = true,
+    val likesEnabled: Boolean = true,
+    val sharingEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val appUpdatesEnabled: Boolean = true,
+    val downloadsEnabled: Boolean = true,
+    val spellCheckEnabled: Boolean = true,
+    val creatorCenterEnabled: Boolean = false,
+    val copyrightCheckEnabled: Boolean = true,
+    val safeSearchEnabled: Boolean = true,
     val updatedBy: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -624,3 +670,34 @@ data class OwnerDeleteLogRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+// AppUpdateConfig (Latest app update metadata managed by Owner; readable by all signed-in users)
+@Keep
+@IgnoreExtraProperties
+data class AppUpdateConfigRecord(
+    @DocumentId val id: String = "latest",
+    val latestVersionCode: Long = 1L,
+    val latestVersionName: String = "1.0.0",
+    val updateMessage: String = "",
+    val downloadUrl: String = "",
+    val mandatory: Boolean = false,
+    val enabled: Boolean = true,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+// Developers (Developer permission registry managed strictly by Owner)
+@Keep
+@IgnoreExtraProperties
+data class DeveloperEntryRecord(
+    @DocumentId val id: String = "",
+    val email: String = "",
+    val username: String = "",
+    val userId: String = "",
+    val label: String = "Developer",
+    val allowMonetizationControl: Boolean = false,
+    val allowFeatureControls: Boolean = false,
+    val active: Boolean = true,
+    val grantedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)

@@ -1,4 +1,4 @@
-name: Build INDIA TIKTOK Debug APK
+name: Build KABRAZO Debug APK
 
 on:
   workflow_dispatch:

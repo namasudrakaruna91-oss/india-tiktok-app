@@ -2,6 +2,9 @@ package com.example.data
 
 import android.content.Context
 import com.example.R
+import com.example.ui.util.AppUpdateAndRoleHelper
+import com.example.ui.util.VideoFingerprint
+import com.example.ui.util.VideoFingerprintHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -13,6 +16,8 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -280,7 +285,7 @@ class IndiaTikTokRepository(
                 "userId" to uid,
                 "username" to resolvedUsername,
                 "displayName" to resolvedDisplay,
-                "bio" to if (ownerMatch) "Founder & Owner of INDIA TIKTOK" else "Creating short films on INDIA TIKTOK",
+                "bio" to if (ownerMatch) "Founder & Owner of KABRAZO" else "Creating short videos on KABRAZO",
                 "languageCode" to SeedCatalog.DEFAULT_LOCALE,
                 "verified" to ownerMatch,
                 "followersCount" to 0L,
@@ -345,8 +350,14 @@ class IndiaTikTokRepository(
         songTitle: String = "",
         singerName: String = "",
         onProgress: (Float?, String) -> Unit = { _, _ -> },
+        fileName: String = "",
+        appContext: Context? = null,
+        copyrightCheckEnabled: Boolean = true,
     ): Result<VideoUploadOutcome> {
-        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val uid = try { requireUid() } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
         val docRef = db.collection("Videos").document()
         val isPhoto = mediaType.equals("photo", ignoreCase = true)
         val cleanMediaType = if (isPhoto) "photo" else "video"
@@ -375,8 +386,16 @@ class IndiaTikTokRepository(
 
             if (FirebaseStorageHelper.isLocalUploadableUri(videoUriHint.trim())) {
                 // Pre-check size & MIME locally before sending bytes to protect free-tier quota
-                FirebaseStorageHelper.validateUploadSizeAndMime(resolvedMime, sizeBytes).getOrThrow()
-                val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedMime, isVideo = !isPhoto)
+                FirebaseStorageHelper.validateUploadSizeAndMime(
+                    mimeType = resolvedMime,
+                    sizeBytes = sizeBytes,
+                    fileName = fileName,
+                ).getOrThrow()
+                val ext = FirebaseStorageHelper.inferExtensionFromMime(
+                    mimeType = resolvedMime,
+                    isVideo = !isPhoto,
+                    fileName = fileName,
+                )
                 val targetPath = if (isPhoto) {
                     FirebaseStorageHelper.buildUserImagePath(uid, docRef.id, ext)
                 } else {
@@ -389,6 +408,8 @@ class IndiaTikTokRepository(
                     storagePath = targetPath,
                     contentType = resolvedMime,
                     onProgress = { pct -> onProgress(pct, "Uploading $label… ${(pct * 100).toInt()}%") },
+                    context = appContext,
+                    sizeBytes = sizeBytes,
                 )
                 if (uploadRes.isSuccess) {
                     val uploaded = uploadRes.getOrThrow()
@@ -409,7 +430,127 @@ class IndiaTikTokRepository(
                 }
             }
 
+            // Internal-only stolen-video copyright check (fail-open: never crashes or hangs upload)
+            var fingerprint = VideoFingerprint(durationSec = if (isPhoto) 0L else durationSec)
+            var copyrightClaimId = ""
+            var copyrightStatus = "clear"
+            var copyrightOriginalVideoId = ""
+            var copyrightOriginalUserId = ""
+            var copyrightMessage = ""
+
+            if (copyrightCheckEnabled && !isPhoto && FirebaseStorageHelper.isLocalUploadableUri(videoUriHint.trim())) {
+                try {
+                    onProgress(0.92f, "Checking video originality…")
+                    fingerprint = VideoFingerprintHelper.extractFingerprintSafely(
+                        context = appContext,
+                        uriString = videoUriHint.trim(),
+                        fallbackDurationSec = durationSec,
+                    )
+                    if (fingerprint.isUsableForMatching) {
+                        val candidates = try {
+                            db.collection("Videos")
+                                .whereEqualTo("status", "approved")
+                                .whereEqualTo("audioHash", fingerprint.audioHash)
+                                .get()
+                                .await()
+                                .toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        } catch (queryErr: Throwable) {
+                            // Fail-open if composite index is absent or query fails
+                            android.util.Log.w("CopyrightCheck", "AudioHash query skipped: ${queryErr.message}")
+                            emptyList()
+                        }
+                        val earliestMatch = candidates
+                            .filter { it.id != docRef.id && it.userId.isNotBlank() && it.userId != uid }
+                            .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                            .mapNotNull { existing ->
+                                val existingFp = VideoFingerprint(
+                                    frameHashes = existing.frameHashes,
+                                    durationSec = existing.durationSec,
+                                    audioHash = existing.audioHash,
+                                )
+                                val matchRes = VideoFingerprintHelper.compareFingerprints(
+                                    candidate = fingerprint,
+                                    existing = existingFp,
+                                    candidateUserId = uid,
+                                    existingUserId = existing.userId,
+                                )
+                                if (matchRes.isMatch) existing to matchRes else null
+                            }
+                            .firstOrNull()
+
+                        if (earliestMatch != null) {
+                            val (orig, matchRes) = earliestMatch
+                            val claimRef = db.collection("CopyrightClaims").document()
+                            copyrightClaimId = claimRef.id
+                            copyrightStatus = "under_review"
+                            copyrightOriginalVideoId = orig.id
+                            copyrightOriginalUserId = orig.userId
+                            copyrightMessage =
+                                "Copyright Claim - Under Review: This video closely matches an earlier video by @${orig.creatorUsername.ifBlank { "creator" }} " +
+                                    "(${matchRes.frameSimilarityPct}% visual match, matching audio and duration). It is NOT public while under review."
+
+                            try {
+                                claimRef.set(
+                                    mapOf(
+                                        "originalVideoId" to orig.id.take(128),
+                                        "originalUserId" to orig.userId.take(128),
+                                        "originalCreatorUsername" to orig.creatorUsername.take(40),
+                                        "originalCaption" to orig.caption.take(500),
+                                        "originalDurationSec" to orig.durationSec.coerceIn(0L, 600L),
+                                        "duplicateVideoId" to docRef.id.take(128),
+                                        "duplicateUserId" to uid.take(128),
+                                        "duplicateCreatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
+                                        "duplicateCaption" to cleanCaption,
+                                        "duplicateDurationSec" to fingerprint.durationSec.coerceIn(0L, 600L),
+                                        "frameSimilarityPct" to matchRes.frameSimilarityPct,
+                                        "audioMatched" to matchRes.audioMatched,
+                                        "durationMatched" to matchRes.durationMatched,
+                                        "status" to "under_review",
+                                        "appealMessage" to "",
+                                        "ownerDecisionNote" to "",
+                                        "reviewedByUid" to "",
+                                        "createdAt" to FieldValue.serverTimestamp(),
+                                        "updatedAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                                // Notify the original creator about the duplicate upload claim
+                                try {
+                                    db.collection("Notifications").document().set(
+                                        mapOf(
+                                            "userId" to orig.userId.take(128),
+                                            "title" to "Copyright Claim - Under Review",
+                                            "message" to "@${creatorUsername.ifBlank { "creator" }} uploaded a video matching your video \"${orig.caption.take(80)}\" (${matchRes.frameSimilarityPct}% match). Open Profile -> Copyright for details.",
+                                            "category" to "copyright_claim",
+                                            "read" to false,
+                                            "createdAt" to FieldValue.serverTimestamp(),
+                                        )
+                                    ).await()
+                                } catch (notifErr: Throwable) {
+                                    android.util.Log.w("CopyrightCheck", "Original creator notification skipped: ${notifErr.message}")
+                                }
+                            } catch (claimErr: Throwable) {
+                                // Fail-open: never block/crash the upload if claim creation fails
+                                android.util.Log.w("CopyrightCheck", "Claim record creation failed: ${claimErr.message}")
+                                copyrightClaimId = ""
+                                copyrightStatus = "clear"
+                                copyrightOriginalVideoId = ""
+                                copyrightOriginalUserId = ""
+                                copyrightMessage = ""
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (fpErr: Throwable) {
+                    android.util.Log.w("CopyrightCheck", "Copyright check failed safely (upload allowed): ${fpErr.message}")
+                }
+            }
+
             onProgress(null, "Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…")
+            val effectiveDuration = if (isPhoto) 0L else {
+                (if (fingerprint.durationSec > 0L) fingerprint.durationSec else durationSec)
+                    .coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
+            }
             val payload = mapOf(
                 "userId" to uid,
                 "creatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
@@ -427,15 +568,21 @@ class IndiaTikTokRepository(
                 "languageCode" to languageCode.take(16),
                 "category" to category.take(40),
                 "hashtags" to tags,
-                "status" to "pending", // Strict moderation rule: new uploads start pending
+                "status" to "pending", // Strict moderation rule: new & flagged uploads start pending (NOT public)
                 "downloadAllowed" to downloadAllowed,
-                "durationSec" to if (isPhoto) 0L else durationSec.coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC),
+                "durationSec" to effectiveDuration,
                 "viewsCount" to 0L,
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
                 "savesCount" to 0L,
                 "sharesCount" to 0L,
                 "licenseVerified" to true,
+                "frameHashes" to fingerprint.frameHashes.take(10),
+                "audioHash" to fingerprint.audioHash.take(128),
+                "copyrightStatus" to copyrightStatus,
+                "copyrightClaimId" to copyrightClaimId.take(128),
+                "copyrightOriginalVideoId" to copyrightOriginalVideoId.take(128),
+                "copyrightOriginalUserId" to copyrightOriginalUserId.take(128),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null } as Map<String, Any>
@@ -469,13 +616,21 @@ class IndiaTikTokRepository(
                     videoId = docRef.id,
                     storageSynced = storageSynced,
                     storageNote = storageNote,
+                    copyrightFlagged = copyrightStatus == "under_review",
+                    copyrightMessage = copyrightMessage,
+                    copyrightClaimId = copyrightClaimId,
                 )
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.CREATE, docRef.path)
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Upload failed."),
+                    t,
+                )
+            )
         }
     }
 
@@ -509,8 +664,12 @@ class IndiaTikTokRepository(
         copyrightConfirmed: Boolean,
         active: Boolean = true,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
+        appContext: Context? = null,
     ): Result<Pair<String, Boolean>> {
-        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val uid = try { requireUid() } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
         val email = auth.currentUser?.email.orEmpty()
         if (!isCurrentUserOwner()) return Result.failure(SecurityException("Only the authorized Owner can add music tracks."))
         val (cleanTitle, cleanSinger, validDurationSec) = validateMusicTrackMetadata(
@@ -537,6 +696,8 @@ class IndiaTikTokRepository(
                     storagePath = targetPath,
                     contentType = resolvedAudioMime,
                     onProgress = { pct -> onProgress(pct * 0.75f, "Uploading audio… ${(pct * 100).toInt()}%") },
+                    context = appContext,
+                    sizeBytes = audioSizeBytes,
                 )
                 if (uploadRes.isSuccess) {
                     val uploaded = uploadRes.getOrThrow()
@@ -563,6 +724,8 @@ class IndiaTikTokRepository(
                     storagePath = coverPath,
                     contentType = resolvedCoverMime,
                     onProgress = { pct -> onProgress(0.8f + (pct * 0.15f), "Uploading cover… ${(pct * 100).toInt()}%") },
+                    context = appContext,
+                    sizeBytes = coverSizeBytes,
                 )
                 if (coverRes.isSuccess) {
                     val uploadedCover = coverRes.getOrThrow()
@@ -601,9 +764,14 @@ class IndiaTikTokRepository(
             Result.success(docRef.id to storageSynced)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.CREATE, docRef.path)
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Failed to add song."),
+                    t,
+                )
+            )
         }
     }
 
@@ -625,6 +793,7 @@ class IndiaTikTokRepository(
         copyrightConfirmed: Boolean,
         active: Boolean,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
+        appContext: Context? = null,
     ): Result<Unit> = runSafe(OperationType.UPDATE, "MusicTracks/${track.id}") {
         val uid = requireUid()
         val email = auth.currentUser?.email.orEmpty()
@@ -651,6 +820,8 @@ class IndiaTikTokRepository(
                 storagePath = targetPath,
                 contentType = resolvedAudioMime,
                 onProgress = { pct -> onProgress(pct * 0.75f, "Uploading audio… ${(pct * 100).toInt()}%") },
+                context = appContext,
+                sizeBytes = audioSizeBytes,
             ).getOrThrow()
             finalAudioUrl = uploaded.downloadUrl
             audioStoragePath = uploaded.storagePath
@@ -669,6 +840,8 @@ class IndiaTikTokRepository(
                 localUriString = coverUriOrUrl.trim(),
                 storagePath = coverPath,
                 contentType = resolvedCoverMime,
+                context = appContext,
+                sizeBytes = coverSizeBytes,
             )
             if (coverRes.isSuccess) {
                 val uploadedCover = coverRes.getOrThrow()
@@ -723,21 +896,33 @@ class IndiaTikTokRepository(
         mimeType: String,
         sizeBytes: Long,
         onProgress: (Float) -> Unit = {},
+        fileName: String = "",
+        appContext: Context? = null,
     ): Result<AvatarUploadOutcome> {
-        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
-        val resolvedMime = mimeType.ifBlank { "image/jpeg" }
-        FirebaseStorageHelper.validateUploadSizeAndMime(resolvedMime, sizeBytes, isAvatar = true)
-            .onFailure { return Result.failure(it) }
-        val ext = FirebaseStorageHelper.inferExtensionFromMime(resolvedMime, isVideo = false)
-        val path = FirebaseStorageHelper.buildAvatarPath(uid, ext)
-        val uploadRes = FirebaseStorageHelper.uploadLocalUri(
-            localUriString = localUriString.trim(),
-            storagePath = path,
-            contentType = resolvedMime,
-            onProgress = onProgress,
-        )
-        val uploaded = uploadRes.getOrElse { return Result.failure(it) }
         return try {
+            val uid = requireUid()
+            val resolvedMime = mimeType.ifBlank { "image/jpeg" }
+            FirebaseStorageHelper.validateUploadSizeAndMime(
+                mimeType = resolvedMime,
+                sizeBytes = sizeBytes,
+                isAvatar = true,
+                fileName = fileName,
+            ).onFailure { return Result.failure(it) }
+            val ext = FirebaseStorageHelper.inferExtensionFromMime(
+                mimeType = resolvedMime,
+                isVideo = false,
+                fileName = fileName,
+            )
+            val path = FirebaseStorageHelper.buildAvatarPath(uid, ext)
+            val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+                localUriString = localUriString.trim(),
+                storagePath = path,
+                contentType = resolvedMime,
+                onProgress = onProgress,
+                context = appContext,
+                sizeBytes = sizeBytes,
+            )
+            val uploaded = uploadRes.getOrElse { return Result.failure(it) }
             db.collection("Profiles").document(uid).update(
                 mapOf(
                     "avatarUrl" to uploaded.downloadUrl.take(500),
@@ -747,9 +932,14 @@ class IndiaTikTokRepository(
             Result.success(AvatarUploadOutcome(avatarUrl = uploaded.downloadUrl, storagePath = uploaded.storagePath))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, "Profiles/$uid")
-            Result.failure(e)
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.UPDATE, "Profiles")
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Profile photo upload failed."),
+                    t,
+                )
+            )
         }
     }
 
@@ -1252,8 +1442,12 @@ class IndiaTikTokRepository(
         newSummary: String,
     ): Result<Unit> = runSafe(OperationType.WRITE, "OwnerSettings/master") {
         val uid = requireUid()
-        val email = auth.currentUser?.email.orEmpty()
-        check(isCurrentUserOwner()) { "Owner authorization required to update Owner Settings." }
+        val user = auth.currentUser
+        val email = user?.email.orEmpty()
+        val verified = user?.isEmailVerified == true
+        check(isCurrentUserOwner()) {
+            "Owner authorization required (signed in as '$email', verified=$verified; expected '${SeedCatalog.OWNER_EMAIL}' with verified email)."
+        }
         val duration = config.adDurationSec.toInt()
         require(OwnerSystemPolicies.isValidAdDuration(duration)) { "Invalid ad duration: ${duration}s." }
         val skipSec = config.adSkipAfterSec.toInt()
@@ -1295,6 +1489,18 @@ class IndiaTikTokRepository(
                 "adEndTime" to config.adEndTime.trim().take(16),
                 "adDailyCampaignLimit" to config.adDailyCampaignLimit.coerceAtLeast(0L),
                 "adTotalCampaignLimit" to config.adTotalCampaignLimit.coerceAtLeast(0L),
+                "musicLibraryEnabled" to config.musicLibraryEnabled,
+                "videoUploadsEnabled" to config.videoUploadsEnabled,
+                "commentsEnabled" to config.commentsEnabled,
+                "likesEnabled" to config.likesEnabled,
+                "sharingEnabled" to config.sharingEnabled,
+                "notificationsEnabled" to config.notificationsEnabled,
+                "appUpdatesEnabled" to config.appUpdatesEnabled,
+                "downloadsEnabled" to config.downloadsEnabled,
+                "spellCheckEnabled" to config.spellCheckEnabled,
+                "creatorCenterEnabled" to config.creatorCenterEnabled,
+                "copyrightCheckEnabled" to config.copyrightCheckEnabled,
+                "safeSearchEnabled" to config.safeSearchEnabled,
                 "updatedBy" to uid,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -1487,8 +1693,12 @@ class IndiaTikTokRepository(
         description: String,
         active: Boolean = false,
         onProgress: (Float) -> Unit = {},
+        appContext: Context? = null,
     ): Result<OwnerMediaUploadOutcome> {
-        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val uid = try { requireUid() } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
         val email = auth.currentUser?.email.orEmpty()
         if (!isCurrentUserOwner()) return Result.failure(SecurityException("Owner authorization required."))
         OwnerSystemPolicies.validateOwnerMediaFile(fileName, mimeType, sizeBytes).onFailure {
@@ -1509,6 +1719,8 @@ class IndiaTikTokRepository(
                     storagePath = targetPath,
                     contentType = mimeType,
                     onProgress = onProgress,
+                    context = appContext,
+                    sizeBytes = sizeBytes,
                 )
                 if (uploadRes.isSuccess) {
                     val uploaded = uploadRes.getOrThrow()
@@ -1553,9 +1765,14 @@ class IndiaTikTokRepository(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.CREATE, docRef.path)
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Owner media upload failed."),
+                    t,
+                )
+            )
         }
     }
 
@@ -1738,6 +1955,486 @@ class IndiaTikTokRepository(
         ).await()
     }
 
+    // --- Internal Stolen-Video Copyright Claims ---
+
+    fun observeMyCopyrightClaimsAsOriginal(uid: String): Flow<List<CopyrightClaimRecord>> =
+        db.collection("CopyrightClaims")
+            .whereEqualTo("originalUserId", uid)
+            .snapshots()
+            .map { it.toObjects(CopyrightClaimRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeMyCopyrightClaimsAsDuplicate(uid: String): Flow<List<CopyrightClaimRecord>> =
+        db.collection("CopyrightClaims")
+            .whereEqualTo("duplicateUserId", uid)
+            .snapshots()
+            .map { it.toObjects(CopyrightClaimRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    fun observeAllCopyrightClaims(): Flow<List<CopyrightClaimRecord>> =
+        db.collection("CopyrightClaims")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(CopyrightClaimRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+
+    suspend fun submitCopyrightAppeal(claimId: String, appealMessage: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "CopyrightClaims/$claimId") {
+            requireUid()
+            val cleanMsg = appealMessage.trim().take(600)
+            require(cleanMsg.length >= 5) { "Please enter at least 5 characters explaining your appeal." }
+            db.collection("CopyrightClaims").document(claimId).update(
+                mapOf(
+                    "appealMessage" to cleanMsg,
+                    "appealSubmittedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun resolveCopyrightClaim(
+        claim: CopyrightClaimRecord,
+        approveClaim: Boolean,
+        ownerNote: String,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "CopyrightClaims/${claim.id}") {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Only the verified Owner can resolve copyright claims." }
+        val newClaimStatus = if (approveClaim) "approved" else "rejected"
+        val cleanNote = ownerNote.trim().take(400)
+        db.collection("CopyrightClaims").document(claim.id).update(
+            mapOf(
+                "status" to newClaimStatus,
+                "ownerDecisionNote" to cleanNote,
+                "reviewedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+
+        // Approve claim -> duplicate stays blocked/removed; Reject claim -> duplicate becomes public (approved)
+        if (claim.duplicateVideoId.isNotBlank()) {
+            db.collection("Videos").document(claim.duplicateVideoId).update(
+                mapOf(
+                    "status" to if (approveClaim) "removed" else "approved",
+                    "copyrightStatus" to if (approveClaim) "blocked" else "cleared",
+                    "rejectionReason" to if (approveClaim) {
+                        cleanNote.ifBlank { "Removed due to approved internal copyright claim." }
+                    } else "",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+        // Notify both creators
+        val dupMsg = if (approveClaim) {
+            "Copyright claim approved: your re-uploaded video was removed.${if (cleanNote.isNotBlank()) " Note: $cleanNote" else ""}"
+        } else {
+            "Copyright claim rejected: your video has been approved and is now public."
+        }
+        val origMsg = if (approveClaim) {
+            "Your copyright claim against @${claim.duplicateCreatorUsername} was approved. The duplicate video remains blocked."
+        } else {
+            "Your copyright claim against @${claim.duplicateCreatorUsername} was rejected after Owner review."
+        }
+        runCatching {
+            db.collection("Notifications").document().set(
+                mapOf(
+                    "userId" to claim.duplicateUserId.take(128),
+                    "title" to if (approveClaim) "Copyright Claim Approved" else "Copyright Claim Rejected",
+                    "message" to dupMsg.take(400),
+                    "category" to "copyright_claim",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            db.collection("Notifications").document().set(
+                mapOf(
+                    "userId" to claim.originalUserId.take(128),
+                    "title" to if (approveClaim) "Claim Approved — Duplicate Blocked" else "Claim Rejected After Review",
+                    "message" to origMsg.take(400),
+                    "category" to "copyright_claim",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+        writeAuditLog(
+            uid,
+            email,
+            if (approveClaim) "approve_copyright_claim" else "reject_copyright_claim",
+            "CopyrightClaims/${claim.id}",
+            claim.status,
+            newClaimStatus,
+        )
+    }
+
+    // --- App Update Notification System (Owner-controlled, readable by all signed-in users) ---
+
+    fun observeAppUpdateConfig(): Flow<AppUpdateConfigRecord?> =
+        db.collection("AppUpdateConfig").document("latest").snapshots()
+            .map { it.toObject(AppUpdateConfigRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+
+    suspend fun publishAppUpdate(
+        versionCode: Long,
+        versionName: String,
+        updateMessage: String,
+        downloadUrl: String,
+        mandatory: Boolean,
+        notifyAllUsers: Boolean,
+        enabled: Boolean = true,
+    ): Result<Int> {
+        val uid = try { requireUid() } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
+        val email = auth.currentUser?.email.orEmpty()
+        if (!isCurrentUserOwner()) {
+            return Result.failure(SecurityException("Only the verified Owner can publish app updates."))
+        }
+        val cleanName = versionName.trim().take(40)
+        val cleanMsg = updateMessage.trim().take(1000)
+        val cleanUrl = downloadUrl.trim().take(600)
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Version name is required (for example 1.2.0)."))
+        }
+        if (versionCode < 0L) {
+            return Result.failure(IllegalArgumentException("Version code must be 0 or greater."))
+        }
+        if (cleanUrl.isNotEmpty() && !AppUpdateAndRoleHelper.isValidDownloadUrl(cleanUrl)) {
+            return Result.failure(IllegalArgumentException("Download URL must start with https:// or http://"))
+        }
+        return try {
+            db.collection("AppUpdateConfig").document("latest").set(
+                mapOf(
+                    "latestVersionCode" to versionCode,
+                    "latestVersionName" to cleanName,
+                    "updateMessage" to cleanMsg,
+                    "downloadUrl" to cleanUrl,
+                    "mandatory" to mandatory,
+                    "enabled" to enabled,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            var notifiedCount = 0
+            if (notifyAllUsers) {
+                val usersSnap = db.collection("Users").get().await()
+                val title = if (mandatory) "Required Update v$cleanName" else "New Update Available: v$cleanName"
+                val body = cleanMsg.ifBlank {
+                    if (mandatory) "Please update KABRAZO to v$cleanName to continue using the app."
+                    else "A new version of KABRAZO (v$cleanName) is ready to install."
+                }.take(400)
+                val targetUids = usersSnap.documents.map { it.id }.filter { it.isNotBlank() }
+                for (chunk in targetUids.chunked(200)) {
+                    val batch = db.batch()
+                    chunk.forEach { targetUid ->
+                        val notifRef = db.collection("Notifications").document()
+                        batch.set(
+                            notifRef,
+                            mapOf(
+                                "userId" to targetUid.take(128),
+                                "title" to title.take(120),
+                                "message" to body,
+                                "category" to "app_update",
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            ),
+                        )
+                    }
+                    batch.commit().await()
+                    notifiedCount += chunk.size
+                }
+            }
+
+            writeAuditLog(
+                uid,
+                email,
+                "publish_app_update",
+                "AppUpdateConfig/latest",
+                if (mandatory) "mandatory" else "optional",
+                "v$cleanName ($versionCode) notified=$notifiedCount",
+            )
+            Result.success(notifiedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.WRITE, "AppUpdateConfig/latest")
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Failed to publish app update."),
+                    t,
+                )
+            )
+        }
+    }
+
+    // --- Developer Permission System (Owner manages Developers by email or username) ---
+
+    fun observeDevelopers(): Flow<List<DeveloperEntryRecord>> =
+        db.collection("Developers").snapshots()
+            .map { snap ->
+                snap.toObjects(DeveloperEntryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.email.ifBlank { it.username }.lowercase() }
+            }
+
+    fun observeMyDeveloperAccess(uid: String, email: String): Flow<DeveloperEntryRecord?> {
+        val byUid = if (uid.isNotBlank()) {
+            db.collection("Developers").whereEqualTo("userId", uid).snapshots()
+                .map { snap ->
+                    snap.toObjects(DeveloperEntryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .firstOrNull { it.active }
+                }
+                .catch { emit(null) }
+        } else flowOf(null)
+
+        val cleanEmail = email.trim().lowercase()
+        val byEmail = if (cleanEmail.isNotBlank()) {
+            db.collection("Developers").whereEqualTo("email", cleanEmail).snapshots()
+                .map { snap ->
+                    snap.toObjects(DeveloperEntryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .firstOrNull { it.active }
+                }
+                .catch { emit(null) }
+        } else flowOf(null)
+
+        return combine(byUid, byEmail) { u, e -> u ?: e }
+    }
+
+    suspend fun addDeveloperByEmailOrUsername(
+        rawInput: String,
+        label: String,
+        allowMonetizationControl: Boolean,
+        allowFeatureControls: Boolean = false,
+    ): Result<DeveloperEntryRecord> {
+        val ownerUid = try { requireUid() } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            return Result.failure(e)
+        }
+        val ownerEmail = auth.currentUser?.email.orEmpty()
+        if (!isCurrentUserOwner()) {
+            return Result.failure(SecurityException("Only the verified Owner can add Developers."))
+        }
+        val cleanInput = AppUpdateAndRoleHelper.normalizeDeveloperInput(rawInput)
+        if (cleanInput.length < 3) {
+            return Result.failure(IllegalArgumentException("Enter a valid email address or username."))
+        }
+        if (AppUpdateAndRoleHelper.isOwnerIdentifier(cleanInput)) {
+            return Result.failure(IllegalArgumentException("Owner already has full control and cannot be added or downgraded as a Developer."))
+        }
+        return try {
+            val looksLikeEmail = cleanInput.contains("@")
+            val usersSnap = db.collection("Users").get().await()
+            val matchedUser = usersSnap.documents.firstOrNull { doc ->
+                val e = doc.getString("email").orEmpty().trim().lowercase()
+                val u = doc.getString("username").orEmpty().trim().removePrefix("@").lowercase()
+                if (looksLikeEmail) e == cleanInput else u == cleanInput
+            }
+            val foundUid = matchedUser?.id.orEmpty()
+            val foundEmail = matchedUser?.getString("email").orEmpty().trim().lowercase()
+                .ifBlank { if (looksLikeEmail) cleanInput else "" }
+            val foundUsername = matchedUser?.getString("username").orEmpty().trim()
+                .ifBlank { if (!looksLikeEmail) cleanInput else "" }
+
+            if (AppUpdateAndRoleHelper.isOwnerIdentifier(foundEmail) || AppUpdateAndRoleHelper.isOwnerIdentifier(foundUsername)) {
+                return Result.failure(IllegalArgumentException("Owner account cannot be changed to a Developer."))
+            }
+
+            val docId = if (foundUid.isNotBlank()) safeId(foundUid)
+            else AppUpdateAndRoleHelper.sanitizeDocId(foundEmail.ifBlank { foundUsername })
+            val cleanLabel = label.trim().ifBlank { "Developer" }.take(60)
+
+            val payload = mapOf(
+                "email" to foundEmail.take(160),
+                "username" to foundUsername.take(60),
+                "userId" to foundUid.take(128),
+                "label" to cleanLabel,
+                "allowMonetizationControl" to allowMonetizationControl,
+                "allowFeatureControls" to allowFeatureControls,
+                "active" to true,
+                "grantedByUid" to ownerUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            db.collection("Developers").document(docId).set(payload).await()
+
+            // Mirror into admins/{uid} when UID is known so server-side rules grant Developer read access to reports/claims
+            if (foundUid.isNotBlank()) {
+                runCatching {
+                    db.collection("admins").document(foundUid).set(
+                        mapOf(
+                            "adminUid" to foundUid,
+                            "email" to foundEmail.take(160),
+                            "label" to cleanLabel,
+                            "grantedBy" to ownerUid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+
+            writeAuditLog(
+                ownerUid,
+                ownerEmail,
+                "grant_developer",
+                "Developers/$docId",
+                "none",
+                "$foundEmail/$foundUsername monetization=$allowMonetizationControl",
+            )
+            Result.success(
+                DeveloperEntryRecord(
+                    id = docId,
+                    email = foundEmail,
+                    username = foundUsername,
+                    userId = foundUid,
+                    label = cleanLabel,
+                    allowMonetizationControl = allowMonetizationControl,
+                    allowFeatureControls = allowFeatureControls,
+                    active = true,
+                    grantedByUid = ownerUid,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.CREATE, "Developers")
+            Result.failure(
+                IllegalStateException(
+                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Failed to add Developer."),
+                    t,
+                )
+            )
+        }
+    }
+
+    suspend fun updateDeveloperMonetizationPermission(
+        dev: DeveloperEntryRecord,
+        allowMonetizationControl: Boolean,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Developers/${dev.id}") {
+        val ownerUid = requireUid()
+        val ownerEmail = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Only the verified Owner can change Developer permissions." }
+        require(!AppUpdateAndRoleHelper.isProtectedOwnerEntry(dev)) { "Owner permissions cannot be modified." }
+        db.collection("Developers").document(dev.id).update(
+            mapOf(
+                "allowMonetizationControl" to allowMonetizationControl,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(
+            ownerUid,
+            ownerEmail,
+            "developer_monetization_perm",
+            "Developers/${dev.id}",
+            dev.allowMonetizationControl.toString(),
+            allowMonetizationControl.toString(),
+        )
+    }
+
+    suspend fun removeDeveloper(dev: DeveloperEntryRecord): Result<Unit> =
+        runSafe(OperationType.DELETE, "Developers/${dev.id}") {
+            val ownerUid = requireUid()
+            val ownerEmail = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Only the verified Owner can remove Developers." }
+            require(!AppUpdateAndRoleHelper.isProtectedOwnerEntry(dev)) { "Owner cannot be removed." }
+            db.collection("Developers").document(dev.id).delete().await()
+            if (dev.userId.isNotBlank()) {
+                runCatching {
+                    db.collection("admins").document(dev.userId).delete().await()
+                }
+            }
+            writeAuditLog(
+                ownerUid,
+                ownerEmail,
+                "revoke_developer",
+                "Developers/${dev.id}",
+                dev.email.ifBlank { dev.username },
+                "removed",
+            )
+        }
+
+    suspend fun updateDeveloperFeaturePermission(
+        dev: DeveloperEntryRecord,
+        allowFeatureControls: Boolean,
+    ): Result<Unit> = runSafe(OperationType.UPDATE, "Developers/${dev.id}") {
+        val ownerUid = requireUid()
+        val ownerEmail = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Only the verified Owner can change Developer permissions." }
+        require(!AppUpdateAndRoleHelper.isProtectedOwnerEntry(dev)) { "Owner permissions cannot be modified." }
+        db.collection("Developers").document(dev.id).update(
+            mapOf(
+                "allowFeatureControls" to allowFeatureControls,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+        writeAuditLog(
+            ownerUid,
+            ownerEmail,
+            "developer_feature_perm",
+            "Developers/${dev.id}",
+            dev.allowFeatureControls.toString(),
+            allowFeatureControls.toString(),
+        )
+    }
+
+    suspend fun saveMonetizationSwitchAsDeveloper(enabled: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "OwnerSettings/master") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            db.collection("OwnerSettings").document("master").update(
+                mapOf(
+                    "monetizationEnabled" to enabled,
+                    "monetizationStatus" to if (enabled) "on" else "off",
+                    "updatedBy" to email.ifBlank { uid }.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
+    suspend fun saveMonetizationFieldAsDeveloper(fieldKey: String, enabled: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "OwnerSettings/master") {
+            val allowed = setOf("monetizationEnabled", "advertisementsEnabled", "creatorPaymentsEnabled")
+            require(fieldKey in allowed) { "Unsupported monetization control key: $fieldKey" }
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            val updates = mutableMapOf<String, Any>(
+                fieldKey to enabled,
+                "updatedBy" to email.ifBlank { uid }.take(80),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (fieldKey == "monetizationEnabled") {
+                updates["monetizationStatus"] = if (enabled) "on" else "off"
+            }
+            db.collection("OwnerSettings").document("master").update(updates).await()
+        }
+
+    suspend fun saveFeatureToggleAsDeveloper(fieldKey: String, enabled: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "OwnerSettings/master") {
+            val allowed = setOf(
+                "musicLibraryEnabled",
+                "videoUploadsEnabled",
+                "commentsEnabled",
+                "likesEnabled",
+                "sharingEnabled",
+                "notificationsEnabled",
+                "appUpdatesEnabled",
+                "downloadsEnabled",
+                "spellCheckEnabled",
+                "creatorCenterEnabled",
+                "copyrightCheckEnabled",
+                "safeSearchEnabled",
+            )
+            require(fieldKey in allowed) { "Unsupported feature control key: $fieldKey" }
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            db.collection("OwnerSettings").document("master").update(
+                mapOf(
+                    fieldKey to enabled,
+                    "updatedBy" to email.ifBlank { uid }.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
+
     private suspend inline fun runSafe(
         op: OperationType,
         path: String,
@@ -1747,9 +2444,14 @@ class IndiaTikTokRepository(
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
-    } catch (e: Exception) {
-        handleFirestoreError(e, op, path)
-        Result.failure(e)
+    } catch (t: Throwable) {
+        handleFirestoreError(t, op, path)
+        Result.failure(
+            IllegalStateException(
+                com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Operation failed."),
+                t,
+            )
+        )
     }
 }
 

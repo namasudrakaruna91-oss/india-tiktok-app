@@ -92,6 +92,18 @@ object OwnerSystemPolicies {
         adEndTime = "",
         adDailyCampaignLimit = 0L,
         adTotalCampaignLimit = 0L,
+        musicLibraryEnabled = true,
+        videoUploadsEnabled = true,
+        commentsEnabled = true,
+        likesEnabled = true,
+        sharingEnabled = true,
+        notificationsEnabled = true,
+        appUpdatesEnabled = true,
+        downloadsEnabled = true,
+        spellCheckEnabled = true,
+        creatorCenterEnabled = false,
+        copyrightCheckEnabled = true,
+        safeSearchEnabled = true,
         updatedBy = SeedCatalog.OWNER_USERNAME,
     )
 

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -66,6 +67,10 @@ import com.example.ui.theme.NoirSurface
 import com.example.ui.theme.NoirSurfaceElevated
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.AppViewModel
 import kotlinx.coroutines.launch
 
@@ -75,15 +80,28 @@ fun DevControlPanelScreen(
     onNavigate: (AppRoute, String) -> Unit,
     onClose: () -> Unit,
 ) {
+    val isPermittedDeveloper by vm.isPermittedDeveloper.collectAsState()
+    val canControlMonetization by vm.canControlMonetization.collectAsState()
+    val canControlFeatures by vm.canControlFeatures.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val ownerSettingsError by vm.ownerSettingsError.collectAsState()
+    val copyrightClaims by vm.ownerCopyrightClaims.collectAsState()
+    val reports by vm.devVisibleReports.collectAsState()
+    val appUpdate by vm.appUpdateConfig.collectAsState()
     var showPreviewOverlay by remember { mutableStateOf(false) }
+    var showDevSummary by remember { mutableStateOf(false) }
     var previewRoute by remember { mutableStateOf(AppRoute.HOME) }
 
     BackHandler {
-        if (showPreviewOverlay) showPreviewOverlay = false else onClose()
+        when {
+            showPreviewOverlay -> showPreviewOverlay = false
+            showDevSummary -> showDevSummary = false
+            else -> onClose()
+        }
     }
 
-    // Strict Owner-only gate: ordinary users cannot view diagnostics, scripts, or tasks
-    if (!vm.isVerifiedOwner) {
+    // Strict Owner / Permitted Developer gate: normal users cannot view diagnostics, logs, or settings
+    if (!vm.isVerifiedOwner && !isPermittedDeveloper) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -92,12 +110,12 @@ fun DevControlPanelScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(Icons.Filled.Lock, contentDescription = "Owner restricted", tint = CrimsonPrimary, modifier = Modifier.size(48.dp))
+            Icon(Icons.Filled.Lock, contentDescription = "Developer access restricted", tint = CrimsonPrimary, modifier = Modifier.size(48.dp))
             Spacer(Modifier.height(12.dp))
-            Text("Owner Access Required", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
+            Text("Developer Access Required", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Two-Panel Development Dashboard is strictly restricted to the verified Owner account (${SeedCatalog.OWNER_EMAIL}).",
+                "This panel is restricted to the verified Owner (${SeedCatalog.OWNER_EMAIL}) and active Developers approved by the Owner.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = NoirTextSecondary,
             )
@@ -224,14 +242,21 @@ fun DevControlPanelScreen(
                         maxLines = 1,
                     )
                     Text(
-                        "Owner Only · Script/Tasks + Live Monitor",
+                        if (vm.isVerifiedOwner) "Owner · Full Control" else "Developer · Restricted Role (Owner Protected)",
                         style = MaterialTheme.typography.labelSmall,
-                        color = CrimsonPrimary,
+                        color = if (vm.isVerifiedOwner) CrimsonPrimary else InfoBlue,
                         maxLines = 1,
                     )
                 }
                 OutlinedButton(
-                    onClick = { showPreviewOverlay = !showPreviewOverlay },
+                    onClick = { showDevSummary = !showDevSummary; showPreviewOverlay = false },
+                    border = BorderStroke(1.dp, if (showDevSummary) CrimsonPrimary else NoirBorder),
+                    modifier = Modifier.height(48.dp).testTag("dev_panel_summary_toggle"),
+                ) {
+                    Text(if (showDevSummary) "Panels" else "Settings", color = if (showDevSummary) CrimsonPrimary else NoirTextPrimary, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { showPreviewOverlay = !showPreviewOverlay; showDevSummary = false },
                     border = BorderStroke(1.dp, InfoBlue),
                     modifier = Modifier.height(48.dp).testTag("toggle_preview_overlay_button"),
                 ) {
@@ -257,7 +282,29 @@ fun DevControlPanelScreen(
         }
         HorizontalDivider(color = NoirBorder)
 
-        if (showPreviewOverlay) {
+        if (showDevSummary) {
+            DevRoleSummaryPanel(
+                isVerifiedOwner = vm.isVerifiedOwner,
+                canControlMonetization = canControlMonetization,
+                canControlFeatures = canControlFeatures,
+                ownerConfig = ownerConfig,
+                ownerSettingsError = ownerSettingsError,
+                onToggleMonetizationGroup = { key, enabled, label ->
+                    vm.toggleMonetizationGroupSwitchForRole(key, enabled, label)
+                },
+                onToggleFeature = { key, enabled, label ->
+                    vm.toggleFeatureSwitchForRole(key, enabled, label)
+                },
+                copyrightClaimsCount = copyrightClaims.size,
+                pendingClaimsCount = copyrightClaims.count { it.status == "under_review" },
+                reportsCount = reports.size,
+                openReportsCount = reports.count { it.status == "open" },
+                latestUpdateVersion = appUpdate?.latestVersionName.orEmpty(),
+                latestUpdateMandatory = appUpdate?.mandatory == true,
+                latestUpdateEnabled = appUpdate?.enabled ?: true,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        } else if (showPreviewOverlay) {
             LivePreviewOverlay(
                 vm = vm,
                 route = previewRoute,
@@ -449,11 +496,203 @@ private fun LivePreviewOverlay(
                 AppRoute.SEARCH -> SearchScreen(vm, onNavigate)
                 AppRoute.UPLOAD -> UploadVideoScreen(vm) { onRouteChange(AppRoute.PROFILE) }
                 AppRoute.NOTIFICATIONS -> NotificationsScreen(vm)
-                AppRoute.PROFILE -> ProfileScreen(vm, onNavigate) {
-                    vm.showFeedbackMessage("Use main Profile screen to sign out.")
-                }
+                AppRoute.PROFILE -> ProfileScreen(
+                    vm = vm,
+                    onNavigate = onNavigate,
+                    onSignOut = { vm.showFeedbackMessage("Use main Profile screen to sign out.") },
+                )
                 else -> VerticalFeedScreen(vm, videos, onNavigate)
             }
         }
     }
 }
+
+@Composable
+private fun DevRoleSummaryPanel(
+    isVerifiedOwner: Boolean,
+    canControlMonetization: Boolean,
+    canControlFeatures: Boolean,
+    ownerConfig: com.example.data.OwnerControlConfigRecord,
+    ownerSettingsError: String?,
+    onToggleMonetizationGroup: (String, Boolean, String) -> Unit,
+    onToggleFeature: (String, Boolean, String) -> Unit,
+    copyrightClaimsCount: Int,
+    pendingClaimsCount: Int,
+    reportsCount: Int,
+    openReportsCount: Int,
+    latestUpdateVersion: String,
+    latestUpdateMandatory: Boolean,
+    latestUpdateEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val monSwitches = listOf(
+        Triple("advertisementsEnabled", "Ads Management", ownerConfig.advertisementsEnabled),
+        Triple("monetizationEnabled", "Creator Monetization", ownerConfig.monetizationEnabled),
+        Triple("creatorPaymentsEnabled", "Creator Payments", ownerConfig.creatorPaymentsEnabled),
+    )
+    val featureSwitches = listOf(
+        Triple("musicLibraryEnabled", "Music Library", ownerConfig.musicLibraryEnabled),
+        Triple("videoUploadsEnabled", "Video Upload", ownerConfig.videoUploadsEnabled),
+        Triple("commentsEnabled", "Comments", ownerConfig.commentsEnabled),
+        Triple("likesEnabled", "Likes", ownerConfig.likesEnabled),
+        Triple("sharingEnabled", "Sharing", ownerConfig.sharingEnabled),
+        Triple("notificationsEnabled", "Notifications", ownerConfig.notificationsEnabled),
+        Triple("appUpdatesEnabled", "App Updates", ownerConfig.appUpdatesEnabled),
+        Triple("downloadsEnabled", "Downloads", ownerConfig.downloadsEnabled),
+        Triple("creatorCenterEnabled", "Creator Center", ownerConfig.creatorCenterEnabled),
+        Triple("spellCheckEnabled", "Spell Check", ownerConfig.spellCheckEnabled),
+        Triple("copyrightCheckEnabled", "Internal Copyright Check", ownerConfig.copyrightCheckEnabled),
+        Triple("safeSearchEnabled", "Safe Search", ownerConfig.safeSearchEnabled),
+    )
+
+    Column(
+        modifier = modifier
+            .background(NoirBackground)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = if (isVerifiedOwner) "Owner App Settings Overview" else "Developer Settings & Review Overview",
+            style = MaterialTheme.typography.titleLarge,
+            color = NoirTextPrimary,
+        )
+        Text(
+            text = if (isVerifiedOwner) {
+                "You have full Owner control over every ON/OFF switch."
+            } else {
+                "You have Developer access. You cannot remove or change the Owner. Switches stay locked unless the Owner grants permission."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = NoirTextSecondary,
+        )
+        ownerSettingsError?.let { err ->
+            Surface(
+                color = CrimsonPrimary.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CrimsonPrimary),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.padding(12.dp))
+            }
+        }
+        Text("Monetization & Ads Controls", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+        monSwitches.forEach { (key, label, isOn) ->
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (canControlMonetization) SuccessGreen else NoirBorder),
+                modifier = Modifier.fillMaxWidth().testTag("dev_summary_${key}_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "$label: ${if (isOn) "ON" else "OFF"}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (isOn) SuccessGreen else NoirTextPrimary,
+                        )
+                        Text(
+                            if (canControlMonetization) "Permission granted — you may toggle ON/OFF."
+                            else "Locked by Owner.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = isOn,
+                        onCheckedChange = { onToggleMonetizationGroup(key, it, label) },
+                        enabled = canControlMonetization,
+                        colors = SwitchDefaults.colors(checkedTrackColor = SuccessGreen),
+                        modifier = Modifier.testTag("dev_summary_${key}_switch"),
+                    )
+                }
+            }
+        }
+        Text("General App Feature Controls", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+        featureSwitches.forEach { (key, label, isOn) ->
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (canControlFeatures) InfoBlue else NoirBorder),
+                modifier = Modifier.fillMaxWidth().testTag("dev_summary_${key}_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "$label: ${if (isOn) "ON" else "OFF"}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (isOn) InfoBlue else NoirTextPrimary,
+                        )
+                        Text(
+                            if (canControlFeatures) "Permission granted" else "Locked by Owner",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = isOn,
+                        onCheckedChange = { onToggleFeature(key, it, label) },
+                        enabled = canControlFeatures,
+                        colors = SwitchDefaults.colors(checkedTrackColor = InfoBlue),
+                        modifier = Modifier.testTag("dev_summary_${key}_switch"),
+                    )
+                }
+            }
+        }
+        Surface(
+            color = NoirSurfaceElevated,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, NoirBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Copyright Claims", style = MaterialTheme.typography.titleSmall, color = WarningAmber)
+                Text(
+                    "Total: $copyrightClaimsCount · Under review: $pendingClaimsCount",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NoirTextSecondary,
+                )
+            }
+        }
+        Surface(
+            color = NoirSurfaceElevated,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, NoirBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Reports & Safety Queue", style = MaterialTheme.typography.titleSmall, color = InfoBlue)
+                Text(
+                    "Total: $reportsCount · Open: $openReportsCount",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NoirTextSecondary,
+                )
+            }
+        }
+        Surface(
+            color = NoirSurfaceElevated,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, NoirBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("App Update Status", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                Text(
+                    if (latestUpdateVersion.isBlank()) "No remote update published yet."
+                    else "Latest: v$latestUpdateVersion (${if (latestUpdateMandatory) "COMPULSORY" else "OPTIONAL"}) · ${if (latestUpdateEnabled) "ENABLED" else "DISABLED"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NoirTextSecondary,
+                )
+            }
+        }
+    }
+}
+

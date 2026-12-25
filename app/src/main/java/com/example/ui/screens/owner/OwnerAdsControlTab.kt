@@ -63,6 +63,8 @@ import kotlinx.coroutines.delay
 @Composable
 fun OwnerAdsControlTab(vm: AppViewModel) {
     val config by vm.ownerControlConfig.collectAsState()
+    val ownerSettingsError by vm.ownerSettingsError.collectAsState()
+    val ownerSettingsSaving by vm.ownerSettingsSaving.collectAsState()
     val ads by vm.ownerAds.collectAsState()
     val media by vm.ownerMedia.collectAsState()
     val adEvents by vm.adEvents.collectAsState()
@@ -113,11 +115,42 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
             Surface(color = CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 val activePlayback = OwnerSystemPolicies.isAdPlaybackAllowed(config)
                 Text(
-                    "Default status: OFF. Effective playback now: ${if (activePlayback) "ACTIVE" else "OFF (BLOCKED)"}. Creators and normal users cannot view or modify these settings.",
+                    "Default status: OFF. Owner can turn ON/OFF anytime. Effective playback now: ${if (activePlayback) "ACTIVE" else "OFF (BLOCKED — requires Master ON + Playback ON + Schedule ACTIVE)"}. Saved in OwnerSettings/master for all users.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NoirTextPrimary,
                     modifier = Modifier.padding(12.dp),
                 )
+            }
+            if (ownerSettingsSaving) {
+                Text(
+                    "Saving Owner settings to Firestore…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningAmber,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            ownerSettingsError?.let { err ->
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("owner_ads_settings_error_banner"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.retryOwnerSettingsSync() },
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.height(48.dp).testTag("owner_ads_settings_retry"),
+                            ) { Text("Retry Sync", color = CrimsonPrimary) }
+                            TextButton(
+                                onClick = { vm.clearOwnerSettingsError() },
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("Dismiss", color = NoirTextSecondary) }
+                        }
+                    }
+                }
             }
         }
 

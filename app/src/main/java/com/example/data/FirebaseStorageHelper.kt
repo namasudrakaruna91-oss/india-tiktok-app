@@ -1,13 +1,20 @@
 package com.example.data
 
+import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.ui.util.MediaPickerHelper
 import com.google.firebase.Firebase
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.storage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 
 data class StorageUploadResult(
     val storagePath: String,
@@ -18,6 +25,9 @@ data class VideoUploadOutcome(
     val videoId: String,
     val storageSynced: Boolean,
     val storageNote: String,
+    val copyrightFlagged: Boolean = false,
+    val copyrightMessage: String = "",
+    val copyrightClaimId: String = "",
 )
 
 data class OwnerMediaUploadOutcome(
@@ -226,28 +236,49 @@ object FirebaseStorageHelper {
 
     fun mapStorageError(error: Throwable): String {
         val storageEx = error as? StorageException
-        val rawMsg = error.localizedMessage.orEmpty()
-        return when (storageEx?.errorCode) {
-            StorageException.ERROR_BUCKET_NOT_FOUND,
-            StorageException.ERROR_PROJECT_NOT_FOUND,
-            -> "Firebase Storage bucket is not enabled yet in Firebase Console. No charges were incurred."
-            StorageException.ERROR_NOT_AUTHORIZED ->
+        val rawMsg = (error.localizedMessage ?: error.message ?: error.cause?.localizedMessage ?: error.cause?.message).orEmpty().trim()
+        val typeName = error::class.java.simpleName.ifBlank { "Error" }
+        return when {
+            storageEx?.errorCode == StorageException.ERROR_BUCKET_NOT_FOUND ||
+                storageEx?.errorCode == StorageException.ERROR_PROJECT_NOT_FOUND ->
+                "Firebase Storage bucket is not enabled yet in Firebase Console. No charges were incurred."
+            storageEx?.errorCode == StorageException.ERROR_NOT_AUTHORIZED ->
                 "Permission denied by Firebase Storage rules. You can only modify or delete your own files."
-            StorageException.ERROR_NOT_AUTHENTICATED ->
+            storageEx?.errorCode == StorageException.ERROR_NOT_AUTHENTICATED ->
                 "Sign in with Google before uploading media to Firebase Storage."
-            StorageException.ERROR_QUOTA_EXCEEDED ->
+            storageEx?.errorCode == StorageException.ERROR_QUOTA_EXCEEDED ->
                 "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
-            StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
+            storageEx?.errorCode == StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
                 "Network timeout uploading to Firebase Storage. Please check your connection and retry."
-            StorageException.ERROR_OBJECT_NOT_FOUND ->
+            storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ->
                 "Media file could not be found in Firebase Storage."
-            else -> when {
-                isQuotaOrBandwidthError(rawMsg) ->
-                    "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
-                rawMsg.isNotBlank() -> rawMsg
-                else -> "Firebase Storage upload unavailable (verify bucket & storage.rules in Console)."
+            error is OutOfMemoryError ->
+                "Out of memory while preparing this file. Close other apps or select a smaller photo/video."
+            error is SecurityException ->
+                "Permission denied reading the selected file from device storage. Pick it again using Gallery or Files."
+            error is FileNotFoundException ->
+                "Selected file could not be opened or was moved/deleted. Pick the file again."
+            isQuotaOrBandwidthError(rawMsg) ->
+                "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
+            storageEx != null -> {
+                val detail = rawMsg.ifBlank { "Storage error code ${storageEx.errorCode}" }
+                "Firebase Storage (${storageEx.errorCode}): $detail"
             }
+            rawMsg.isNotBlank() -> "$typeName: $rawMsg"
+            else -> "Firebase Storage upload unavailable ($typeName — verify bucket & storage.rules in Console)."
         }
+    }
+
+    private fun shouldFallbackToStream(error: Throwable): Boolean {
+        val cause = error.cause
+        return error is FileNotFoundException ||
+            error is SecurityException ||
+            error is IllegalArgumentException ||
+            error is UnsupportedOperationException ||
+            cause is FileNotFoundException ||
+            cause is SecurityException ||
+            cause is IllegalArgumentException ||
+            (error is StorageException && error.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND)
     }
 
     suspend fun uploadLocalUri(
@@ -255,29 +286,101 @@ object FirebaseStorageHelper {
         storagePath: String,
         contentType: String,
         onProgress: (Float) -> Unit = {},
+        context: Context? = null,
+        sizeBytes: Long = 0L,
     ): Result<StorageUploadResult> {
+        var tempCompressedFile: File? = null
+        var activeStream: InputStream? = null
         return try {
-            val uri = Uri.parse(localUriString)
-            val storageRef = Firebase.storage.reference.child(storagePath)
-            val metadata = StorageMetadata.Builder()
-                .setContentType(contentType.ifBlank { "application/octet-stream" })
-                .build()
-            val task = storageRef.putFile(uri, metadata)
-            task.addOnProgressListener { snap ->
-                if (snap.totalByteCount > 0L) {
-                    val fraction = (snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()).coerceIn(0f, 1f)
-                    onProgress(fraction)
+            val trimmedUri = localUriString.trim()
+            if (trimmedUri.isBlank()) {
+                return Result.failure(IllegalArgumentException("No file URI was provided for upload."))
+            }
+            val uri = Uri.parse(trimmedUri)
+            var effectiveContentType = contentType.ifBlank { "application/octet-stream" }
+            var uploadUri = uri
+
+            if (context != null) {
+                val appCtx = context.applicationContext
+                withContext(Dispatchers.IO) {
+                    MediaPickerHelper.isUriReadable(appCtx, uri)
+                }.onFailure { err ->
+                    Log.w(TAG, "URI not readable for $storagePath: ${err.message}")
+                    return Result.failure(err)
+                }
+
+                if (effectiveContentType.lowercase().startsWith("image/") &&
+                    effectiveContentType.lowercase() != "image/gif"
+                ) {
+                    val compressed = withContext(Dispatchers.IO) {
+                        MediaPickerHelper.compressImageToTempFile(
+                            context = appCtx,
+                            uri = uri,
+                            mimeType = effectiveContentType,
+                            sizeBytes = sizeBytes,
+                        )
+                    }
+                    if (compressed != null) {
+                        tempCompressedFile = compressed
+                        uploadUri = Uri.fromFile(compressed)
+                        effectiveContentType = "image/jpeg"
+                    }
                 }
             }
-            task.await()
+
+            val storageRef = Firebase.storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(effectiveContentType)
+                .build()
+
+            try {
+                val task = storageRef.putFile(uploadUri, metadata)
+                task.addOnProgressListener { snap ->
+                    if (snap.totalByteCount > 0L) {
+                        val fraction = (snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()).coerceIn(0f, 1f)
+                        runCatching { onProgress(fraction) }
+                    }
+                }
+                task.await()
+            } catch (putFileErr: Throwable) {
+                if (putFileErr is CancellationException) throw putFileErr
+                if (context != null && shouldFallbackToStream(putFileErr)) {
+                    val appCtx = context.applicationContext
+                    val stream = withContext(Dispatchers.IO) {
+                        appCtx.contentResolver.openInputStream(uploadUri)
+                    } ?: throw putFileErr
+                    activeStream = stream
+                    val streamTask = storageRef.putStream(stream, metadata)
+                    streamTask.addOnProgressListener { snap ->
+                        val denom = if (snap.totalByteCount > 0L) snap.totalByteCount else sizeBytes
+                        if (denom > 0L) {
+                            val fraction = (snap.bytesTransferred.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                            runCatching { onProgress(fraction) }
+                        }
+                    }
+                    streamTask.await()
+                } else {
+                    throw putFileErr
+                }
+            }
+
             val downloadUrl = storageRef.downloadUrl.await().toString()
-            onProgress(1f)
+            runCatching { onProgress(1f) }
             Result.success(StorageUploadResult(storagePath = storagePath, downloadUrl = downloadUrl))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Storage upload failed for $storagePath: ${e.message}")
-            Result.failure(IllegalStateException(mapStorageError(e), e))
+        } catch (t: Throwable) {
+            Log.w(TAG, "Storage upload failed for $storagePath: ${t::class.java.simpleName}: ${t.message}")
+            Result.failure(IllegalStateException(mapStorageError(t), t))
+        } finally {
+            try {
+                activeStream?.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                tempCompressedFile?.delete()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -288,9 +391,9 @@ object FirebaseStorageHelper {
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Storage delete skipped for $storagePath: ${e.message}")
-            Result.failure(IllegalStateException(mapStorageError(e), e))
+        } catch (t: Throwable) {
+            Log.w(TAG, "Storage delete skipped for $storagePath: ${t::class.java.simpleName}: ${t.message}")
+            Result.failure(IllegalStateException(mapStorageError(t), t))
         }
     }
 }

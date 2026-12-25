@@ -1,6 +1,18 @@
 package com.example.ui
 
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.DialogProperties
+import com.example.ui.devpanel.DevControlPanelScreen
+import com.example.ui.util.AppUpdateAndRoleHelper
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -258,7 +270,39 @@ private fun AuthenticatedShell(
     val current = backStack.last()
     var showDirectorySheet by remember { mutableStateOf(false) }
     var showMusicLibrary by remember { mutableStateOf(false) }
+    var showDeveloperPanel by remember { mutableStateOf(false) }
     var musicLibraryQuery by remember { mutableStateOf("") }
+    val appContext = LocalContext.current
+    val appUpdateConfig by vm.appUpdateConfig.collectAsState()
+    val ownerControlConfig by vm.ownerControlConfig.collectAsState()
+    val optionalUpdateDismissed by vm.optionalUpdateDismissedThisSession.collectAsState()
+    val isPermittedDeveloper by vm.isPermittedDeveloper.collectAsState()
+
+    val (currentVersionCode, currentVersionName) = remember(appContext) {
+        runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.packageManager.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.PackageInfoFlags.of(0),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            }
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+            else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+            code to (info.versionName.orEmpty().ifBlank { "1.0.0" })
+        }.getOrDefault(1L to "1.0.0")
+    }
+
+    LaunchedEffect(isPermittedDeveloper) {
+        if (!isPermittedDeveloper && !vm.isVerifiedOwner && showDeveloperPanel) {
+            showDeveloperPanel = false
+        }
+    }
 
     LaunchedEffect(initialRoute) {
         if (initialRoute == AppRoute.OWNER) {
@@ -405,7 +449,13 @@ private fun AuthenticatedShell(
                                 .fillMaxWidth(),
                             contentAlignment = Alignment.TopCenter,
                         ) {
-                            if (showMusicLibrary) {
+                            if (showDeveloperPanel && isPermittedDeveloper) {
+                                DevControlPanelScreen(
+                                    vm = vm,
+                                    onNavigate = ::navigate,
+                                    onClose = { showDeveloperPanel = false },
+                                )
+                            } else if (showMusicLibrary) {
                                 MusicLibraryScreen(
                                     vm = vm,
                                     initialQuery = musicLibraryQuery,
@@ -442,7 +492,12 @@ private fun AuthenticatedShell(
                                 AppRoute.TRENDING -> ExploreScreen(vm, ::navigate, trendingOnly = true)
                                 AppRoute.FITNESS -> ExploreScreen(vm, ::navigate, filterCategory = "Fitness")
                                 AppRoute.WATCH -> WatchVideoScreen(vm, current.param, ::navigate)
-                                AppRoute.PROFILE -> ProfileScreen(vm, ::navigate, onSignOut)
+                                AppRoute.PROFILE -> ProfileScreen(
+                                    vm = vm,
+                                    onNavigate = ::navigate,
+                                    onOpenDevPanel = if (isPermittedDeveloper) { { showDeveloperPanel = true } } else null,
+                                    onSignOut = onSignOut,
+                                )
                                 AppRoute.UPLOAD -> UploadVideoScreen(vm) { navigate(AppRoute.PROFILE) }
                                 AppRoute.NOTIFICATIONS -> NotificationsScreen(vm)
                                 AppRoute.SETTINGS -> SettingsScreen(vm, ::navigate, onSignOut)
@@ -497,7 +552,7 @@ private fun AuthenticatedShell(
 
                     if (isFullScreenFeed) {
                         AppTopBar(
-                            title = "INDIA TIKTOK",
+                            title = "KABRAZO",
                             onSearchClick = { navigate(AppRoute.SEARCH) },
                             onMenuClick = { showDirectorySheet = true },
                             onOwnerClick = { navigate(if (vm.isVerifiedOwner) AppRoute.OWNER else AppRoute.OWNER_LOGIN) },
@@ -523,7 +578,7 @@ private fun AuthenticatedShell(
                 }
                 IndiaTikTokLogoHeader(
                     title = if (vm.isVerifiedOwner) "All 40 Routes" else "Pages (${visibleRoutes.size})",
-                    subtitle = "INDIA TIKTOK · Tap any route to jump directly",
+                    subtitle = "KABRAZO · Trending Videos · Short Video Platform",
                     logoSize = IndiaTikTokLogoSize.SMALL,
                     modifier = Modifier.padding(bottom = 10.dp),
                 )
@@ -581,5 +636,74 @@ private fun AuthenticatedShell(
                 }
             }
         }
+    }
+
+    val updateToShow = appUpdateConfig
+    if (updateToShow != null && AppUpdateAndRoleHelper.shouldShowUpdateDialog(
+            config = updateToShow,
+            currentVersionCode = currentVersionCode,
+            currentVersionName = currentVersionName,
+            optionalDismissedThisSession = optionalUpdateDismissed,
+            appUpdatesGloballyEnabled = ownerControlConfig.appUpdatesEnabled,
+        )
+    ) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!updateToShow.mandatory) vm.dismissOptionalUpdateDialog()
+            },
+            properties = DialogProperties(
+                dismissOnBackPress = !updateToShow.mandatory,
+                dismissOnClickOutside = !updateToShow.mandatory,
+            ),
+            containerColor = NoirSurfaceElevated,
+            title = {
+                Text(
+                    text = if (updateToShow.mandatory) {
+                        "Update Required (v${updateToShow.latestVersionName})"
+                    } else {
+                        "New Update Available (v${updateToShow.latestVersionName})"
+                    },
+                    color = NoirTextPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = updateToShow.updateMessage.ifBlank {
+                        if (updateToShow.mandatory) {
+                            "A required update is available. Please update KABRAZO to continue."
+                        } else {
+                            "A new version of KABRAZO is available with improvements and fixes."
+                        }
+                    },
+                    color = NoirTextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = updateToShow.downloadUrl.trim()
+                        if (AppUpdateAndRoleHelper.isValidDownloadUrl(url)) {
+                            runCatching {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                appContext.startActivity(intent)
+                            }.onFailure { err ->
+                                vm.showFeedbackMessage("Could not open update link: ${err.localizedMessage ?: "No browser app found."}")
+                            }
+                        } else {
+                            vm.showFeedbackMessage("Update link has not been configured yet by the Owner.")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                ) { Text("Update") }
+            },
+            dismissButton = if (!updateToShow.mandatory) {
+                {
+                    TextButton(onClick = { vm.dismissOptionalUpdateDialog() }) {
+                        Text("Later", color = NoirTextSecondary)
+                    }
+                }
+            } else null,
+        )
     }
 }

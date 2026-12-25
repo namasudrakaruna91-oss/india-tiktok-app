@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">KABRAZO</string>
+    <string name="brand_wordmark">KABRAZO</string>
+    <string name="tagline">Trending Videos · Short Video Platform</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_explore">Explore</string>
+    <string name="nav_upload">Create</string>
+    <string name="nav_alerts">Alerts</string>
+    <string name="nav_profile">Profile</string>
+    <string name="action_sign_in_google">Sign in with Google</string>
+    <string name="action_sign_out">Sign out</string>
+    <string name="owner_console_title">Owner Control Center</string>
+    <string name="owner_login_title">Owner Authentication</string>
+    <string name="cd_app_logo">KABRAZO logo</string>
+    <string name="cd_sound_on">Mute video audio</string>
+    <string name="cd_sound_off">Unmute video audio</string>
+    <string name="cd_like_video">Like video</string>
+    <string name="cd_comment_video">Open comments</string>
+    <string name="cd_save_video">Save video</string>
+    <string name="cd_share_video">Share video</string>
+    <string name="cd_download_video">Download video</string>
+    <string name="cd_search">Search</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_settings">Settings</string>
+</resources>

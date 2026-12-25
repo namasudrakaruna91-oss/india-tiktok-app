@@ -37,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -79,6 +80,8 @@ import com.example.ui.theme.NoirTextMuted
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.WarningAmber
+import com.example.ui.util.AppSafetyAndLanguageHelper
 import com.example.ui.util.MusicPlaybackState
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.formatDurationMs
@@ -87,6 +90,7 @@ import com.example.ui.viewmodel.AppViewModel
 
 /**
  * Pure filter helper so Music Library search/language/category logic can be unit tested cleanly.
+ * Supports all 41 documented languages, Romanized aliases, partial/typo matching, and explicit-content blocking.
  */
 fun filterMusicTracks(
     tracks: List<MusicTrackRecord>,
@@ -94,15 +98,23 @@ fun filterMusicTracks(
     languageCode: String,
     category: String,
 ): List<MusicTrackRecord> {
-    val tokens = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) return emptyList()
+    val tokens = AppSafetyAndLanguageHelper.foldText(query)
+        .split(' ')
+        .filter { it.isNotEmpty() }
     return tracks.filter { track ->
-        val matchesLang = languageCode == "All" ||
-            track.languageCode.equals(languageCode, ignoreCase = true) ||
-            track.languageName.equals(languageCode, ignoreCase = true)
+        if (AppSafetyAndLanguageHelper.isExplicitSexualText(track.title) ||
+            AppSafetyAndLanguageHelper.isExplicitSexualText(track.singer)
+        ) return@filter false
+        val matchesLang = AppSafetyAndLanguageHelper.matchesLanguageFilter(
+            languageCode = track.languageCode,
+            languageName = track.languageName,
+            filterCode = languageCode,
+        )
         val matchesCategory = category == "All" ||
             track.category.equals(category, ignoreCase = true)
-        val hay = "${track.title} ${track.singer} ${track.languageCode} ${track.languageName} ${track.category}".lowercase()
-        val matchesQuery = tokens.isEmpty() || tokens.all { hay.contains(it) }
+        val hay = AppSafetyAndLanguageHelper.musicTrackSearchBlob(track)
+        val matchesQuery = tokens.isEmpty() || tokens.all { AppSafetyAndLanguageHelper.haystackMatchesToken(hay, it) }
         matchesLang && matchesCategory && matchesQuery
     }
 }
@@ -117,6 +129,10 @@ fun MusicLibraryScreen(
     pickerMode: Boolean = false,
 ) {
     val tracks by vm.musicTracks.collectAsState()
+    val musicLoadError by vm.musicLoadError.collectAsState()
+    val usingFallbackMusic by vm.usingFallbackMusic.collectAsState()
+    val isLoadingMusic by vm.musicLibraryLoading.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -171,34 +187,61 @@ fun MusicLibraryScreen(
             )
         }
 
-        MusicLibraryContent(
-            tracks = filtered,
-            totalLibraryCount = tracks.size,
-            query = query,
-            onQueryChange = { query = it },
-            activeLang = activeLang,
-            onLangChange = { activeLang = it },
-            activeCategory = activeCategory,
-            onCategoryChange = { activeCategory = it },
-            playback = playback,
-            selectedTrackId = selectedForUpload?.id.orEmpty(),
-            isVerifiedOwner = vm.isVerifiedOwner,
-            onTogglePlay = { track ->
-                player.togglePlayPause(track.id, track.audioUrl, track.durationSec)
-            },
-            onSeek = { player.seekTo(it) },
-            onUseTrack = { track ->
-                player.stop()
-                onUseTrack(track)
-            },
-            onOpenOwnerMusic = onOpenOwnerMusic?.let { action ->
-                {
-                    player.stop()
-                    action()
+        if (!ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner) {
+            Box(
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp).testTag("music_library_paused_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.LibraryMusic, contentDescription = "Music Library paused", tint = NoirTextMuted, modifier = Modifier.size(36.dp))
+                        Text("Music Library is currently OFF", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                        Text("The Owner has temporarily paused the Music Library. Existing songs are safely preserved.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                    }
                 }
-            },
-            modifier = Modifier.weight(1f).widthIn(max = 988.dp),
-        )
+            }
+        } else {
+            MusicLibraryContent(
+                tracks = filtered,
+                totalLibraryCount = tracks.size,
+                query = query,
+                onQueryChange = { query = it },
+                activeLang = activeLang,
+                onLangChange = { activeLang = it },
+                activeCategory = activeCategory,
+                onCategoryChange = { activeCategory = it },
+                playback = playback,
+                selectedTrackId = selectedForUpload?.id.orEmpty(),
+                isVerifiedOwner = vm.isVerifiedOwner,
+                onTogglePlay = { track ->
+                    player.togglePlayPause(track.id, track.audioUrl, track.durationSec)
+                },
+                onSeek = { player.seekTo(it) },
+                onUseTrack = { track ->
+                    player.stop()
+                    onUseTrack(track)
+                },
+                onOpenOwnerMusic = onOpenOwnerMusic?.let { action ->
+                    {
+                        player.stop()
+                        action()
+                    }
+                },
+                loadError = musicLoadError,
+                usingFallback = usingFallbackMusic,
+                isLoading = isLoadingMusic,
+                modifier = Modifier.weight(1f).widthIn(max = 988.dp),
+            )
+        }
     }
 }
 
@@ -210,6 +253,9 @@ fun MusicPickerSheet(
     onSelectTrack: (MusicTrackRecord) -> Unit,
 ) {
     val tracks by vm.musicTracks.collectAsState()
+    val musicLoadError by vm.musicLoadError.collectAsState()
+    val usingFallbackMusic by vm.usingFallbackMusic.collectAsState()
+    val isLoadingMusic by vm.musicLibraryLoading.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -289,6 +335,9 @@ fun MusicPickerSheet(
                     onDismiss()
                 },
                 onOpenOwnerMusic = null,
+                loadError = musicLoadError,
+                usingFallback = usingFallbackMusic,
+                isLoading = isLoadingMusic,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -312,6 +361,9 @@ private fun MusicLibraryContent(
     onSeek: (Long) -> Unit,
     onUseTrack: (MusicTrackRecord) -> Unit,
     onOpenOwnerMusic: (() -> Unit)?,
+    loadError: String? = null,
+    usingFallback: Boolean = false,
+    isLoading: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -319,6 +371,18 @@ private fun MusicLibraryContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isLoading) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth().testTag("music_loading_indicator")) {
+                    LinearProgressIndicator(
+                        color = CrimsonPrimary,
+                        trackColor = NoirSurfaceElevated,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Loading music tracks from Firestore…", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                }
+            }
+        }
         item {
             NoirInputField(
                 value = query,
@@ -344,17 +408,46 @@ private fun MusicLibraryContent(
             )
         }
 
-        // Language filter chips (Assamese, Hindi, English + other Indian languages)
+        // Language filter chips — all 41 supported languages from SeedCatalog.defaultLanguages
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Languages", style = MaterialTheme.typography.labelLarge, color = NoirTextSecondary)
+                Text(
+                    "Languages (${SeedCatalog.defaultLanguages.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NoirTextSecondary,
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                        MusicFilterChip("All", activeLang == "All", "music_lang_all") { onLangChange("All") }
+                        MusicFilterChip("All (41)", activeLang == "All", "music_lang_all") { onLangChange("All") }
                     }
-                    items(SeedCatalog.featuredMusicLanguages, key = { it.first }) { (code, name) ->
-                        MusicFilterChip(name, activeLang == code, "music_lang_$code") { onLangChange(code) }
+                    items(SeedCatalog.defaultLanguages, key = { it.code }) { lang ->
+                        val chipLabel = if (lang.nativeName.isNotBlank() && lang.nativeName != lang.name) {
+                            "${lang.name} · ${lang.nativeName}"
+                        } else {
+                            lang.name
+                        }
+                        MusicFilterChip(chipLabel, activeLang == lang.code, "music_lang_${lang.code}") {
+                            onLangChange(lang.code)
+                        }
                     }
+                }
+            }
+        }
+
+        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) {
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("music_safety_blocked_banner"),
+                ) {
+                    Text(
+                        text = AppSafetyAndLanguageHelper.SAFETY_BLOCK_MESSAGE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
             }
         }
@@ -391,7 +484,26 @@ private fun MusicLibraryContent(
             }
         }
 
-        // Honest copyright & free-use note
+        // Honest status banner: shows real Firestore error or fallback notice instead of hiding it
+        if (!loadError.isNullOrBlank()) {
+            item {
+                Surface(
+                    color = WarningAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, WarningAmber),
+                    modifier = Modifier.fillMaxWidth().testTag("music_load_status_banner"),
+                ) {
+                    Text(
+                        text = loadError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+
+        // Info note
         item {
             Surface(
                 color = NoirSurfaceElevated,
@@ -406,7 +518,11 @@ private fun MusicLibraryContent(
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
                     Text(
-                        "Only permissioned or properly licensed songs added by the Owner appear here. 100% free to preview & use — no fake songs.",
+                        text = if (usingFallback) {
+                            "Showing built-in royalty-free sample previews (offline-ready). Tap a track to preview or tap Use Song to attach it to your video."
+                        } else {
+                            "Permissioned/licensed songs from Firestore MusicTracks. Tap a track to preview or tap Use Song to attach it to your video."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextSecondary,
                     )
@@ -530,6 +646,7 @@ fun MusicTrackCard(
     val currentMs = if (isActive) playback.positionMs.coerceIn(0L, maxOf(totalMs, 1L)) else 0L
 
     Surface(
+        onClick = onTogglePlay,
         color = NoirSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, if (isSelected || isPlaying) CrimsonPrimary else NoirBorder),
@@ -653,9 +770,10 @@ fun MusicTrackCard(
                 }
             }
 
-            if (isActive && !playback.error.isNullOrBlank()) {
+            val playbackError = playback.error
+            if (isActive && !playbackError.isNullOrBlank()) {
                 Text(
-                    text = playback.error,
+                    text = playbackError,
                     style = MaterialTheme.typography.labelSmall,
                     color = CrimsonPrimary,
                 )

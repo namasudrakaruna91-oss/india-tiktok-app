@@ -86,7 +86,7 @@ fun DevLeftScriptPanel(
     val notBuiltTasks = tasks.filter { it.status == DevTaskStatus.NOT_BUILT }
 
     fun buildFullScript(): String = buildString {
-        appendLine("INDIA TIKTOK — NEXT TASK & FIX SCRIPT")
+        appendLine("KABRAZO — NEXT TASK & FIX SCRIPT")
         appendLine("NEXT TASK: ${progress.nextTaskTitle}")
         appendLine("FIX / INSTRUCTION: ${progress.nextTaskInstruction}")
         if (draftScript.isNotBlank()) {

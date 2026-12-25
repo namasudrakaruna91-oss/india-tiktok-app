@@ -1,6 +1,6 @@
 {
-  "name": "India TikTok",
-  "description": "Cinema Noir short-form vertical video social media platform with Creator Studio, Owner Control Center, Advertising, and Monetization.",
+  "name": "KABRAZO",
+  "description": "KABRAZO — Trending Videos and Short Video Platform with Creator Studio, Owner Control Center, Advertising, and Monetization.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

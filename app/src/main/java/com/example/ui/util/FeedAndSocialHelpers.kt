@@ -52,7 +52,7 @@ object FeedAndSocialHelpers {
     fun buildShareMessage(creatorUsername: String, videoId: String): String {
         val shareUrl = MediaDownloader.buildShareUrl(videoId)
         val cleanHandle = creatorUsername.trim().ifBlank { "creator" }
-        return "Watch @$cleanHandle on INDIA TIKTOK: $shareUrl"
+        return "Watch @$cleanHandle on KABRAZO: $shareUrl"
     }
 
     /**

@@ -397,7 +397,7 @@ fun DocumentationPageFooter(
                 testTag = "doc_footer_logo",
             )
             Text(
-                text = "INDIA TIKTOK · Locale en-IN · Timezone Asia/Kolkata · Cinema Noir Dark Edition",
+                text = "KABRAZO · Trending Videos · Short Video Platform · Locale en-IN · Timezone Asia/Kolkata",
                 style = MaterialTheme.typography.bodySmall,
                 color = NoirTextMuted,
             )

@@ -54,10 +54,10 @@ import com.example.ui.theme.NoirTextSecondary
 import kotlinx.coroutines.delay
 
 /**
- * Intrinsic aspect ratio of the official uploaded INDIA TIKTOK logo (1672 x 941 px).
+ * Intrinsic aspect ratio of the official attached KABRAZO logo (941 x 1672 px).
  * Always preserved with [ContentScale.Fit] so the logo is never stretched, cropped, or distorted.
  */
-const val INDIA_TIKTOK_LOGO_ASPECT_RATIO: Float = 1672f / 941f
+const val INDIA_TIKTOK_LOGO_ASPECT_RATIO: Float = 941f / 1672f
 
 enum class IndiaTikTokLogoSize(
     val height: Dp,
@@ -71,9 +71,9 @@ enum class IndiaTikTokLogoSize(
 }
 
 /**
- * Reusable global official INDIA TIKTOK logo component.
- * Uses the original uploaded image ([R.drawable.ic_india_tiktok_logo]) with proportional sizing
- * and zero cropping, stretching, or distortion.
+ * Reusable global official KABRAZO logo component for compact header/footer slots.
+ * Uses the centered square KABRAZO emblem ([R.drawable.ic_launcher_logo_square]) cropped from
+ * the official attached logo so small headers remain sharp and balanced without stretching.
  */
 @Composable
 fun IndiaTikTokLogo(
@@ -90,7 +90,7 @@ fun IndiaTikTokLogo(
     val baseModifier = modifier
         .then(if (maxWidth != null) Modifier.widthIn(max = maxWidth) else Modifier)
         .height(targetHeight)
-        .aspectRatio(INDIA_TIKTOK_LOGO_ASPECT_RATIO, matchHeightConstraintsFirst = true)
+        .aspectRatio(1f, matchHeightConstraintsFirst = true)
         .clip(RoundedCornerShape(size.cornerRadius))
         .testTag(testTag)
 
@@ -102,7 +102,7 @@ fun IndiaTikTokLogo(
             modifier = baseModifier,
         ) {
             Image(
-                painter = painterResource(id = R.drawable.ic_india_tiktok_logo),
+                painter = painterResource(id = R.drawable.ic_launcher_logo_square),
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxSize(),
@@ -110,7 +110,7 @@ fun IndiaTikTokLogo(
         }
     } else {
         Image(
-            painter = painterResource(id = R.drawable.ic_india_tiktok_logo),
+            painter = painterResource(id = R.drawable.ic_launcher_logo_square),
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = baseModifier,
@@ -119,13 +119,13 @@ fun IndiaTikTokLogo(
 }
 
 /**
- * Responsive full-width version of the official INDIA TIKTOK logo that fills available width
- * up to [maxWidth] while locking its exact 1672:941 aspect ratio (zero crop / zero stretch).
+ * Responsive banner version of the official attached KABRAZO logo (941x1672) that displays
+ * the complete unmodified artwork cleanly with proportional sizing (zero crop / zero stretch).
  */
 @Composable
 fun IndiaTikTokLogoBanner(
     modifier: Modifier = Modifier,
-    maxWidth: Dp = 320.dp,
+    maxWidth: Dp = 220.dp,
     cornerRadius: Dp = 16.dp,
     showBorder: Boolean = true,
     borderColor: Color = Color(0x55F59E0B),
@@ -137,7 +137,6 @@ fun IndiaTikTokLogoBanner(
         shape = RoundedCornerShape(cornerRadius),
         border = if (showBorder) BorderStroke(1.2.dp, borderColor) else null,
         modifier = modifier
-            .fillMaxWidth()
             .widthIn(max = maxWidth)
             .aspectRatio(INDIA_TIKTOK_LOGO_ASPECT_RATIO)
             .testTag(testTag),
@@ -196,7 +195,7 @@ fun IndiaTikTokLogoHeader(
 }
 
 /**
- * Official INDIA TIKTOK Splash Screen displayed briefly on cold launch.
+ * Official KABRAZO Splash Screen displayed briefly on cold launch.
  */
 @Composable
 fun IndiaTikTokSplashScreen(
@@ -233,7 +232,7 @@ fun IndiaTikTokSplashScreen(
                 .scale(scale.value),
         ) {
             IndiaTikTokLogoBanner(
-                maxWidth = 340.dp,
+                maxWidth = 220.dp,
                 cornerRadius = 20.dp,
                 showBorder = true,
                 borderColor = Color(0x88F59E0B),
@@ -266,7 +265,7 @@ fun IndiaTikTokSplashScreen(
             )
         }
         Text(
-            text = "Official India Short Video Platform",
+            text = "Trending Videos · Short Video Platform",
             style = MaterialTheme.typography.labelSmall,
             color = NoirTextMuted,
             modifier = Modifier
@@ -277,11 +276,11 @@ fun IndiaTikTokSplashScreen(
 }
 
 /**
- * Reusable global loading screen featuring the official INDIA TIKTOK logo.
+ * Reusable global loading screen featuring the official KABRAZO logo.
  */
 @Composable
 fun IndiaTikTokLoadingView(
-    message: String = "Loading INDIA TIKTOK…",
+    message: String = "Loading KABRAZO…",
     modifier: Modifier = Modifier,
 ) {
     Box(

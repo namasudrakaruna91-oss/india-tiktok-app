@@ -3,11 +3,20 @@ package com.example.ui.util
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 data class ResolvedMediaMeta(
@@ -165,12 +174,53 @@ object MediaPickerHelper {
             .getOrDefault(false)
 
     fun tryTakePersistableReadPermission(context: Context, uri: Uri) {
-        runCatching {
+        try {
             context.contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION,
             )
+        } catch (_: Throwable) {
+            // Photo Picker / Camera / GetContent URIs are often non-persistable; ignore safely.
         }
+    }
+
+    /**
+     * Quick check that the content:// or file:// URI can actually be opened for reading
+     * before starting a Firebase Storage upload.
+     */
+    fun isUriReadable(context: Context, uri: Uri): Result<Unit> = try {
+        val stream = context.contentResolver.openInputStream(uri)
+        if (stream == null) {
+            Result.failure(
+                IllegalStateException("Unable to open the selected file stream. Please pick the file again from Gallery or Files.")
+            )
+        } else {
+            stream.use { it.read() }
+            Result.success(Unit)
+        }
+    } catch (t: Throwable) {
+        if (t is CancellationException) throw t
+        Result.failure(IllegalStateException(mapPickerError(t), t))
+    }
+
+    /**
+     * Runs [queryResolvedMediaMeta] off the main thread so large videos or cloud-backed
+     * Photo Picker URIs never freeze (ANR) or crash the UI thread.
+     */
+    suspend fun queryResolvedMediaMetaAsync(
+        context: Context,
+        uri: Uri,
+        fallbackMime: String = "",
+        sourceLabel: String = "",
+        readDuration: Boolean = false,
+    ): ResolvedMediaMeta = withContext(Dispatchers.IO) {
+        queryResolvedMediaMeta(
+            context = context.applicationContext,
+            uri = uri,
+            fallbackMime = fallbackMime,
+            sourceLabel = sourceLabel,
+            readDuration = readDuration,
+        )
     }
 
     fun queryResolvedMediaMeta(
@@ -180,77 +230,277 @@ object MediaPickerHelper {
         sourceLabel: String = "",
         readDuration: Boolean = false,
     ): ResolvedMediaMeta {
-        tryTakePersistableReadPermission(context, uri)
+        // Persistable permission only applies to SAF OpenDocument ("Files").
+        if (sourceLabel.equals("Files", ignoreCase = true)) {
+            tryTakePersistableReadPermission(context, uri)
+        }
+
+        val fallbackName = when {
+            fallbackMime.startsWith("audio/") -> "audio_${System.currentTimeMillis()}.mp3"
+            fallbackMime.startsWith("image/") -> "photo_${System.currentTimeMillis()}.jpg"
+            else -> "video_${System.currentTimeMillis()}.mp4"
+        }
+
+        return try {
+            val resolver = context.contentResolver
+            var rawName = try {
+                uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+            } catch (_: Throwable) {
+                ""
+            }
+            var size = -1L
+
+            try {
+                resolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                            rawName = cursor.getString(nameIdx).orEmpty()
+                        }
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            size = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Some providers reject projections; fall back to AFD / URI segment.
+            }
+
+            // Fallback byte-length query when DocumentsUI / Downloads omits OpenableColumns.SIZE
+            if (size <= 0L) {
+                try {
+                    resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                        if (afd.length > 0L) size = afd.length
+                    }
+                } catch (_: Throwable) {
+                    // Non-seekable/cloud stream length may be unknown; keep 0L.
+                }
+            }
+
+            val safeName = rawName.ifBlank { fallbackName }
+            val rawMime = try {
+                resolver.getType(uri)
+            } catch (_: Throwable) {
+                null
+            }
+            val effectiveMime = resolveEffectiveMime(rawMime, safeName, fallbackMime)
+
+            var durationSec = 0L
+            if (readDuration && (effectiveMime.startsWith("audio/") || effectiveMime.startsWith("video/"))) {
+                durationSec = readMediaDurationSecSafely(context, uri, effectiveMime)
+            }
+
+            ResolvedMediaMeta(
+                uri = uri,
+                fileName = safeName,
+                mimeType = effectiveMime,
+                sizeBytes = size.coerceAtLeast(0L),
+                durationSec = durationSec,
+                sourceLabel = sourceLabel,
+            )
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            ResolvedMediaMeta(
+                uri = uri,
+                fileName = fallbackName,
+                mimeType = resolveEffectiveMime(null, fallbackName, fallbackMime),
+                sizeBytes = 0L,
+                durationSec = 0L,
+                sourceLabel = sourceLabel,
+            )
+        }
+    }
+
+    private fun readMediaDurationSecSafely(
+        context: Context,
+        uri: Uri,
+        effectiveMime: String,
+    ): Long {
+        var mmr: MediaMetadataRetriever? = null
+        return try {
+            val retriever = MediaMetadataRetriever()
+            mmr = retriever
+            try {
+                retriever.setDataSource(context, uri)
+            } catch (_: Throwable) {
+                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                    ?: return 0L
+                pfd.use { descriptor ->
+                    retriever.setDataSource(descriptor.fileDescriptor)
+                }
+            }
+            val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            if (effectiveMime.startsWith("video/") && ms > 0L) {
+                (ms + 999L) / 1000L
+            } else {
+                (ms / 1000L).coerceAtLeast(0L)
+            }
+        } catch (_: Throwable) {
+            0L
+        } finally {
+            try {
+                mmr?.release()
+            } catch (_: Throwable) {
+                // Ignore native release failure.
+            }
+        }
+    }
+
+    /**
+     * Memory-safe image downscaler/compressor writing directly to a temporary JPEG file in
+     * `cacheDir/upload_tmp`. Never loads the full uncompressed bitmap or full file byte array
+     * into RAM. Returns `null` when compression is unnecessary (e.g. GIF or already small) or
+     * when the codec cannot decode the format (e.g. HEIC on older Android), so callers can
+     * safely stream the original URI instead.
+     */
+    fun compressImageToTempFile(
+        context: Context,
+        uri: Uri,
+        mimeType: String,
+        sizeBytes: Long = 0L,
+        maxEdgePx: Int = 1920,
+        jpegQuality: Int = 82,
+        minCompressBytes: Long = 1024L * 1024L,
+    ): File? {
+        val lowerMime = mimeType.lowercase(Locale.US)
+        if (!lowerMime.startsWith("image/") || lowerMime == "image/gif") return null
+
         val resolver = context.contentResolver
-        var rawName = uri.lastPathSegment?.substringAfterLast('/').orEmpty()
-        var size = -1L
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        try {
+            resolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            } ?: return null
+        } catch (_: Throwable) {
+            return null
+        }
 
-        runCatching {
-            resolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        rawName = cursor.getString(nameIdx).orEmpty()
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        val longest = maxOf(srcW, srcH)
+        if (longest <= maxEdgePx && sizeBytes in 1L..minCompressBytes) {
+            return null
+        }
+
+        val rotationDegrees = readExifRotationDegrees(context, uri)
+        var sampleSize = calculateInSampleSize(srcW, srcH, maxEdgePx)
+        var decoded: Bitmap? = null
+        var transformed: Bitmap? = null
+        var tempFile: File? = null
+
+        return try {
+            for (attempt in 0..1) {
+                try {
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = if (attempt == 0) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
                     }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        size = cursor.getLong(sizeIdx)
+                    decoded = resolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, decodeOpts)
                     }
+                    if (decoded != null) break
+                } catch (_: OutOfMemoryError) {
+                    decoded?.recycle()
+                    decoded = null
+                    sampleSize *= 2
                 }
             }
-        }
+            val current = decoded ?: return null
+            var working = current
 
-        // Fallback byte-length query when DocumentsUI / Downloads omits OpenableColumns.SIZE
-        if (size <= 0L) {
-            runCatching {
-                resolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
-                    if (afd.length > 0L) size = afd.length
+            val curLongest = maxOf(working.width, working.height)
+            if (curLongest > maxEdgePx) {
+                val scale = maxEdgePx.toFloat() / curLongest.toFloat()
+                val targetW = (working.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (working.height * scale).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(working, targetW, targetH, true)
+                if (scaled !== working) {
+                    working.recycle()
+                    decoded = null
+                    transformed = scaled
+                    working = scaled
                 }
             }
-        }
 
-        val safeName = rawName.ifBlank {
-            when {
-                fallbackMime.startsWith("audio/") -> "audio_${System.currentTimeMillis()}.mp3"
-                fallbackMime.startsWith("image/") -> "photo_${System.currentTimeMillis()}.jpg"
-                else -> "video_${System.currentTimeMillis()}.mp4"
-            }
-        }
-
-        val rawMime = runCatching { resolver.getType(uri) }.getOrNull()
-        val effectiveMime = resolveEffectiveMime(rawMime, safeName, fallbackMime)
-
-        var durationSec = 0L
-        if (readDuration || effectiveMime.startsWith("audio/") || effectiveMime.startsWith("video/")) {
-            var mmr: MediaMetadataRetriever? = null
-            runCatching {
-                mmr = MediaMetadataRetriever()
-                mmr?.setDataSource(context, uri)
-                val ms = mmr?.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull() ?: 0L
-                durationSec = if (effectiveMime.startsWith("video/") && ms > 0L) {
-                    (ms + 999L) / 1000L
-                } else {
-                    (ms / 1000L).coerceAtLeast(0L)
+            if (rotationDegrees != 0f) {
+                val matrix = Matrix().apply { postRotate(rotationDegrees) }
+                val rotated = Bitmap.createBitmap(working, 0, 0, working.width, working.height, matrix, true)
+                if (rotated !== working) {
+                    working.recycle()
+                    if (working === decoded) decoded = null
+                    transformed = rotated
+                    working = rotated
                 }
             }
-            runCatching { mmr?.release() }
-        }
 
-        return ResolvedMediaMeta(
-            uri = uri,
-            fileName = safeName,
-            mimeType = effectiveMime,
-            sizeBytes = size.coerceAtLeast(0L),
-            durationSec = durationSec,
-            sourceLabel = sourceLabel,
-        )
+            val tmpDir = File(context.cacheDir, "upload_tmp").apply { mkdirs() }
+            val outFile = File.createTempFile("upload_img_", ".jpg", tmpDir)
+            tempFile = outFile
+            FileOutputStream(outFile).buffered().use { out ->
+                val ok = working.compress(Bitmap.CompressFormat.JPEG, jpegQuality.coerceIn(50, 95), out)
+                if (!ok) {
+                    outFile.delete()
+                    return null
+                }
+                out.flush()
+            }
+            // Only keep the compressed file if it is valid and non-empty
+            if (!outFile.exists() || outFile.length() <= 0L) {
+                outFile.delete()
+                null
+            } else {
+                tempFile = null // Caller now owns cleanup in finally
+                outFile
+            }
+        } catch (_: Throwable) {
+            try {
+                tempFile?.delete()
+            } catch (_: Throwable) {
+            }
+            null
+        } finally {
+            try {
+                transformed?.recycle()
+            } catch (_: Throwable) {
+            }
+            try {
+                decoded?.recycle()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxEdgePx: Int): Int {
+        var inSampleSize = 1
+        var longest = maxOf(width, height)
+        while (longest / inSampleSize > maxEdgePx * 2) {
+            inSampleSize *= 2
+        }
+        return inSampleSize.coerceAtLeast(1)
+    }
+
+    private fun readExifRotationDegrees(context: Context, uri: Uri): Float = try {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val exif = ExifInterface(stream)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+    } catch (_: Throwable) {
+        0f
     }
 
     fun formatFileSizeLabel(bytes: Long): String {
@@ -259,6 +509,19 @@ object MediaPickerHelper {
         val mb = kb / 1024.0
         return if (mb >= 1.0) String.format(Locale.US, "%.2f MB", mb)
         else String.format(Locale.US, "%.0f KB", kb)
+    }
+
+    fun formatUploadThrowable(error: Throwable, fallback: String = "Unexpected upload error."): String {
+        val typeName = error::class.java.simpleName.ifBlank { "Error" }
+        val msg = (error.localizedMessage ?: error.message ?: error.cause?.localizedMessage ?: error.cause?.message)
+            ?.trim()
+            ?.take(260)
+            .orEmpty()
+        return when {
+            msg.isBlank() -> "$typeName: $fallback"
+            msg.startsWith(typeName) -> msg
+            else -> "$typeName: $msg"
+        }
     }
 
     /**
@@ -276,16 +539,14 @@ object MediaPickerHelper {
             if (fallbackAction != null) {
                 try {
                     fallbackAction()
-                } catch (fallbackErr: Exception) {
+                } catch (fallbackErr: Throwable) {
                     onError(mapPickerError(fallbackErr))
                 }
             } else {
                 onError(mapPickerError(e))
             }
-        } catch (e: SecurityException) {
-            onError(mapPickerError(e))
-        } catch (e: Exception) {
-            onError(mapPickerError(e))
+        } catch (t: Throwable) {
+            onError(mapPickerError(t))
         }
     }
 
@@ -294,9 +555,12 @@ object MediaPickerHelper {
             "No Gallery or Files app answered this picker request. Try the Files or All Files button, or install a file manager."
         is SecurityException ->
             "Permission denied reading this file from storage. Pick the file again using the Files button to grant temporary read access."
+        is OutOfMemoryError ->
+            "Out of memory while reading this file. Close other apps or choose a smaller photo/video."
         else ->
             error.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "Unable to open the device media picker. Please try the Files option."
+                ?.let { "${error::class.java.simpleName}: $it" }
+                ?: "Unable to open or read the selected media (${error::class.java.simpleName}). Please try the Files option."
     }
 
     const val PICKER_HELP_HINT: String =

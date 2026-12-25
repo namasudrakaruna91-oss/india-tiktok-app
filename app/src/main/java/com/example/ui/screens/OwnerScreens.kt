@@ -63,6 +63,7 @@ import com.example.ui.navigation.AppRoute
 import com.example.ui.screens.owner.OwnerActivityHistoryTab
 import com.example.ui.screens.owner.OwnerAdsControlTab
 import com.example.ui.screens.owner.OwnerAnalyticsTab
+import com.example.ui.screens.owner.OwnerCopyrightClaimsTab
 import com.example.ui.screens.owner.OwnerDeleteSystemTab
 import com.example.ui.screens.owner.OwnerDownloadsTab
 import com.example.ui.screens.owner.OwnerMediaUploadTab
@@ -99,6 +100,7 @@ private enum class OwnerTab(val label: String) {
     ANALYTICS("Analytics"),
     DOWNLOADS("Downloads"),
     REPORTS("Reports"),
+    COPYRIGHT("Copyright"),
     SECURITY("Security"),
     ACTIVITY("Activity"),
     FLAGS("Flags"),
@@ -156,8 +158,9 @@ fun OwnerControlScreen(
             Spacer(Modifier.height(10.dp))
             Text("Owner Access Denied", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Spacer(Modifier.height(6.dp))
+            val emailVerified = vm.isEmailVerified.collectAsState().value
             Text(
-                "Signed in as ${vm.currentUserEmail}. Only the authorized Owner account (${SeedCatalog.OWNER_DISPLAY_NAME} / @${SeedCatalog.OWNER_USERNAME}) can open the Owner Console. Roles are enforced server-side in Firestore rules.",
+                "Signed in as ${vm.currentUserEmail} (emailVerified=$emailVerified). Only the authorized Owner account (${SeedCatalog.OWNER_EMAIL}, verified) can open the Owner Console. Roles are enforced server-side in Firestore rules.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = NoirTextSecondary,
             )
@@ -231,6 +234,7 @@ fun OwnerControlScreen(
             OwnerTab.ANALYTICS -> OwnerAnalyticsTab(vm)
             OwnerTab.DOWNLOADS -> OwnerDownloadsTab(vm)
             OwnerTab.REPORTS -> OwnerReportsTab(vm)
+            OwnerTab.COPYRIGHT -> OwnerCopyrightClaimsTab(vm)
             OwnerTab.SECURITY -> OwnerSecurityTab(vm)
             OwnerTab.ACTIVITY -> OwnerActivityHistoryTab(vm)
             OwnerTab.FLAGS -> OwnerFeaturesTab(vm)
@@ -609,23 +613,121 @@ private fun OwnerLanguagesTab(vm: AppViewModel) {
 @Composable
 private fun OwnerFeaturesTab(vm: AppViewModel) {
     val flags by vm.featureFlags.collectAsState()
+    val config by vm.ownerControlConfig.collectAsState()
+    val settingsError by vm.ownerSettingsError.collectAsState()
+    val settingsSaving by vm.ownerSettingsSaving.collectAsState()
     var pendingChange by remember { mutableStateOf<Pair<FeatureFlagRecord, Boolean>?>(null) }
+    var pendingMasterToggle by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+
+    val masterControls = listOf(
+        Triple("advertisementsEnabled", "Ads Management", config.advertisementsEnabled) to "Default OFF. Shows/hides ads across feeds and ad placements.",
+        Triple("monetizationEnabled", "Creator Monetization", config.monetizationEnabled) to "Default OFF. Enables creator monetization dashboards & eligibility.",
+        Triple("creatorPaymentsEnabled", "Creator Payments", config.creatorPaymentsEnabled) to "Default OFF. Controls creator payout records and withdrawal UI.",
+        Triple("musicLibraryEnabled", "Music Library", config.musicLibraryEnabled) to "Shows/hides the Music Library and song picker during video upload.",
+        Triple("videoUploadsEnabled", "Video Upload", config.videoUploadsEnabled) to "Allows/pauses new creator video & photo uploads without deleting existing media.",
+        Triple("commentsEnabled", "Comments", config.commentsEnabled) to "Allows/pauses posting new comments across videos.",
+        Triple("likesEnabled", "Likes", config.likesEnabled) to "Allows/pauses video and comment likes.",
+        Triple("sharingEnabled", "Sharing", config.sharingEnabled) to "Shows/hides Share actions and link sharing.",
+        Triple("notificationsEnabled", "Notifications", config.notificationsEnabled) to "Shows/pauses in-app notifications feed for users.",
+        Triple("appUpdatesEnabled", "App Updates", config.appUpdatesEnabled) to "Global ON/OFF switch for showing remote App Update prompts on app open.",
+        Triple("downloadsEnabled", "Downloads", config.downloadsEnabled) to "Shows/hides video download button where allowed by creator.",
+        Triple("creatorCenterEnabled", "Creator Center", config.creatorCenterEnabled) to "Default OFF. Controls Creator Studio analytics & tools visibility.",
+        Triple("spellCheckEnabled", "Spell Check", config.spellCheckEnabled) to "Enables/disables spell-check & typo tolerance in captions/search.",
+        Triple("copyrightCheckEnabled", "Internal Copyright Check", config.copyrightCheckEnabled) to "Checks uploaded videos against existing creator videos (stolen re-uploads only).",
+        Triple("safeSearchEnabled", "Safe Search", config.safeSearchEnabled) to "Blocks explicit/adult terms and reported unsafe videos from feeds and search.",
+    )
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Feature Flags (/owner/features)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
+            Text("Complete Owner ON/OFF Controls", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Surface(color = CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(
-                    "8 documented flags shown below. Ads and Monetization flags default to OFF. Every change requires confirmation and logs to ControlAuditLog.",
+                    "All switches save to Firestore OwnerSettings/master so every user receives the same settings in real time. Turning a feature OFF hides or pauses it without deleting any data. Ads, Monetization, Creator Payments & Creator Center default to OFF.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NoirTextPrimary,
                     modifier = Modifier.padding(12.dp),
                 )
             }
         }
-        items(flags, key = { it.key }) { flag ->
+        if (settingsSaving) {
+            item {
+                Text("Saving setting to Firestore OwnerSettings/master…", style = MaterialTheme.typography.labelSmall, color = WarningAmber)
+            }
+        }
+        settingsError?.let { err ->
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_features_error_banner"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { vm.retryOwnerSettingsSync() }) {
+                                Text("Retry Sync", color = SuccessGreen)
+                            }
+                            TextButton(onClick = { vm.clearOwnerSettingsError() }) {
+                                Text("Dismiss", color = CrimsonPrimary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        items(masterControls, key = { it.first.first }) { (triple, desc) ->
+            val (key, label, isOn) = triple
+            MasterControlCard(
+                title = label,
+                keyLabel = "$key · ${if (isOn) "ON" else "OFF"}",
+                description = desc,
+                checked = isOn,
+                enabled = vm.isVerifiedOwner && !settingsSaving,
+                onCheckedChange = { next -> pendingMasterToggle = Triple(key, label, next) },
+            )
+        }
+        item {
+            Spacer(Modifier.height(8.dp))
+            Text("Legacy Feature Flags (/owner/features)", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+            Text(
+                "8 documented FeatureFlags records synced to ControlAuditLog.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NoirTextSecondary,
+            )
+        }
+        items(flags, key = { "ff_${it.key}" }) { flag ->
             MasterControlCard(title = flag.label, keyLabel = flag.key, description = flag.description, checked = flag.enabled, enabled = vm.isVerifiedOwner, onCheckedChange = { next -> pendingChange = flag to next })
         }
+    }
+
+    pendingMasterToggle?.let { (key, label, next) ->
+        AlertDialog(
+            onDismissRequest = { pendingMasterToggle = null },
+            containerColor = NoirSurfaceElevated,
+            title = { Text("Confirm ${if (next) "Enable" else "Disable"} $label", color = NoirTextPrimary) },
+            text = {
+                Text(
+                    "Set $label ($key) to ${if (next) "ON" else "OFF"} for all users in OwnerSettings/master?\n\nNo existing user data will be deleted.",
+                    color = NoirTextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (key in setOf("advertisementsEnabled", "monetizationEnabled", "creatorPaymentsEnabled")) {
+                            vm.toggleMonetizationGroupSwitchForRole(key, next, label)
+                        } else {
+                            vm.toggleFeatureSwitchForRole(key, next, label)
+                        }
+                        pendingMasterToggle = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.testTag("confirm_master_control_change"),
+                ) { Text("Confirm & Save") }
+            },
+            dismissButton = { TextButton(onClick = { pendingMasterToggle = null }) { Text("Cancel", color = NoirTextSecondary) } },
+        )
     }
 
     pendingChange?.let { (flag, next) ->
@@ -678,10 +780,217 @@ private fun OwnerReleasesTab(vm: AppViewModel) {
 @Composable
 private fun OwnerUpdatesTab(vm: AppViewModel) {
     val releases by vm.releases.collectAsState()
+    val currentUpdate by vm.appUpdateConfig.collectAsState()
+    val publishError by vm.updatePublishError.collectAsState()
+    val publishing by vm.updatePublishBusy.collectAsState()
+
+    var versionCodeText by remember(currentUpdate) {
+        mutableStateOf((currentUpdate?.latestVersionCode ?: 1L).toString())
+    }
+    var versionName by remember(currentUpdate) {
+        mutableStateOf(currentUpdate?.latestVersionName.orEmpty().ifBlank { "1.0.0" })
+    }
+    var updateMessage by remember(currentUpdate) {
+        mutableStateOf(currentUpdate?.updateMessage.orEmpty())
+    }
+    var downloadUrl by remember(currentUpdate) {
+        mutableStateOf(currentUpdate?.downloadUrl.orEmpty())
+    }
+    var mandatory by remember(currentUpdate) {
+        mutableStateOf(currentUpdate?.mandatory == true)
+    }
+    var updateEnabled by remember(currentUpdate) {
+        mutableStateOf(currentUpdate?.enabled ?: true)
+    }
+    var notifyAllUsers by remember { mutableStateOf(true) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("Release Center (/owner/updates)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
-            Text("Total logged releases: ${releases.size}. No APK/AAB is claimed until a real Gradle release build produces it.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+            Text("App Update Control (/owner/updates)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
+            Text(
+                "Publish a new app version. Every user sees the update dialog on app open (optional = once per open; compulsory = blocks until updated). Logged releases: ${releases.size}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NoirTextSecondary,
+            )
+        }
+        publishError?.let { err ->
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_update_error_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.clearUpdatePublishError() }) {
+                            Text("Dismiss", color = CrimsonPrimary)
+                        }
+                    }
+                }
+            }
+        }
+        statusBanner?.let { msg ->
+            item {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SuccessGreen),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_update_success_banner"),
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.padding(12.dp))
+                }
+            }
+        }
+        item {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Publish New Version", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                    NoirInputField(
+                        value = versionCodeText,
+                        onValueChange = { versionCodeText = it.filter { ch -> ch.isDigit() } },
+                        labelText = "Version Code (e.g. 2)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_update_version_code"),
+                    )
+                    NoirInputField(
+                        value = versionName,
+                        onValueChange = { versionName = it },
+                        labelText = "Version Name (e.g. 1.1.0)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_update_version_name"),
+                    )
+                    NoirInputField(
+                        value = updateMessage,
+                        onValueChange = { updateMessage = it },
+                        labelText = "Update Message (shown to creators & users)",
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_update_message"),
+                    )
+                    NoirInputField(
+                        value = downloadUrl,
+                        onValueChange = { downloadUrl = it },
+                        labelText = "Download Link (https://... APK or Store URL)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_update_url"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Compulsory (Force Update)", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                            Text(
+                                if (mandatory) "Users must update before continuing (no Later button)." else "Optional update — shown once per app open with Later button.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = mandatory,
+                            onCheckedChange = { mandatory = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = CrimsonPrimary),
+                            modifier = Modifier.testTag("owner_update_mandatory_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Update Prompt Enabled (ON/OFF)", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                            Text(
+                                if (updateEnabled) "ON — users on older versions see this update dialog." else "OFF — update dialog is paused for all users.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (updateEnabled) SuccessGreen else NoirTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = updateEnabled,
+                            onCheckedChange = { updateEnabled = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = SuccessGreen),
+                            modifier = Modifier.testTag("owner_update_enabled_switch"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Send In-App Notification to All Users", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                            Text(
+                                "Creates an alert in every user's Notifications tab. (Background FCM push requires server-side FCM setup.)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = notifyAllUsers,
+                            onCheckedChange = { notifyAllUsers = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = SuccessGreen),
+                            modifier = Modifier.testTag("owner_update_notify_switch"),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            statusBanner = null
+                            val code = versionCodeText.toLongOrNull() ?: 1L
+                            vm.publishAppUpdate(
+                                versionCode = code,
+                                versionName = versionName,
+                                updateMessage = updateMessage,
+                                downloadUrl = downloadUrl,
+                                mandatory = mandatory,
+                                notifyAllUsers = notifyAllUsers,
+                                enabled = updateEnabled,
+                                onComplete = { ok, msg ->
+                                    if (ok) statusBanner = msg
+                                },
+                            )
+                        },
+                        enabled = vm.isVerifiedOwner && !publishing && versionName.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_publish_update_button"),
+                    ) {
+                        Text(if (publishing) "Publishing…" else "Publish Update & Save")
+                    }
+                }
+            }
+        }
+        currentUpdate?.let { cfg ->
+            item {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Active Update Config in Firestore", style = MaterialTheme.typography.titleSmall, color = if (cfg.enabled) SuccessGreen else WarningAmber)
+                        Text("Version: v${cfg.latestVersionName} (code ${cfg.latestVersionCode}) · ${if (cfg.enabled) "ENABLED" else "DISABLED"}", style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        Text("Type: ${if (cfg.mandatory) "COMPULSORY" else "OPTIONAL"}", style = MaterialTheme.typography.labelSmall, color = if (cfg.mandatory) WarningAmber else NoirTextSecondary)
+                        if (cfg.updateMessage.isNotBlank()) {
+                            Text("Message: ${cfg.updateMessage}", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                        }
+                        if (cfg.downloadUrl.isNotBlank()) {
+                            Text("URL: ${cfg.downloadUrl}", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
+                        }
+                    }
+                }
+            }
         }
     }
 }

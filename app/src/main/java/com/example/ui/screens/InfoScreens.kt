@@ -52,7 +52,7 @@ fun DownloadGuideScreen(vm: AppViewModel, isGoPage: Boolean, onNavigate: (AppRou
         item {
             DocumentationPageHeader(
                 badge = if (isGoPage) "/download/go" else "/download",
-                title = if (isGoPage) "Install INDIA TIKTOK" else "Add to Home Screen",
+                title = if (isGoPage) "Install KABRAZO" else "Add to Home Screen",
                 subtitle = "Native Android app built with Jetpack Compose. For mobile browsers, install the web companion via 'Add to Home Screen'.",
             )
         }
@@ -136,7 +136,7 @@ fun LegalDocScreen(isPrivacy: Boolean, onNavigate: (AppRoute, String) -> Unit) {
             DocumentationPageHeader(
                 badge = if (isPrivacy) "/privacy" else "/terms",
                 title = if (isPrivacy) "Privacy Policy" else "Terms & Conditions",
-                subtitle = "Effective for INDIA TIKTOK (Locale: ${SeedCatalog.DEFAULT_LOCALE}, Timezone: ${SeedCatalog.TIMEZONE}).",
+                subtitle = "Effective for KABRAZO (Locale: ${SeedCatalog.DEFAULT_LOCALE}, Timezone: ${SeedCatalog.TIMEZONE}).",
             )
         }
         item {
@@ -180,7 +180,7 @@ fun DocumentationScreen(onNavigate: (AppRoute, String) -> Unit) {
         item {
             DocumentationPageHeader(
                 badge = "/documentation",
-                title = "INDIA TIKTOK Documentation",
+                title = "KABRAZO Documentation",
                 subtitle = "App ID: ${SeedCatalog.APP_ID} · ${SeedCatalog.DOC_VERSION} · ${AppRoute.totalRouteCount} routes · 14 components · 35 DB tables · 41 languages.",
             )
         }

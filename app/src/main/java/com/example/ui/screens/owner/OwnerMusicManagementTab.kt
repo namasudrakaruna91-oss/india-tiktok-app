@@ -55,6 +55,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -190,43 +192,63 @@ fun OwnerMusicManagementTab(vm: AppViewModel) {
     }
 
     fun acceptPickedAudioUri(uri: Uri, source: String) {
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = "audio/mpeg",
-            sourceLabel = source,
-            readDuration = true,
-        )
-        val err = FirebaseStorageHelper.validateMusicAudio(
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            fileName = meta.fileName,
-        ).exceptionOrNull()?.localizedMessage
-        pickedAudio = PickedFileInfo(meta.uri.toString(), meta.fileName, meta.mimeType, meta.sizeBytes, meta.durationSec)
-        audioError = err
-        if (err == null) {
-            if (meta.durationSec > 0L) durationInput = meta.durationSec.toString()
-            if (title.isBlank()) title = meta.fileName.substringBeforeLast('.')
+        val appContext = context.applicationContext
+        audioError = null
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = "audio/mpeg",
+                    sourceLabel = source,
+                    readDuration = true,
+                )
+                val err = FirebaseStorageHelper.validateMusicAudio(
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    fileName = meta.fileName,
+                ).exceptionOrNull()?.localizedMessage
+                pickedAudio = PickedFileInfo(meta.uri.toString(), meta.fileName, meta.mimeType, meta.sizeBytes, meta.durationSec)
+                audioError = err
+                if (err == null) {
+                    if (meta.durationSec > 0L) durationInput = meta.durationSec.toString()
+                    if (title.isBlank()) title = meta.fileName.substringBeforeLast('.')
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                audioError = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected audio file.")
+            }
         }
     }
 
     fun acceptPickedCoverUri(uri: Uri, source: String) {
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = "image/jpeg",
-            sourceLabel = source,
-        )
-        val err = FirebaseStorageHelper.validateUploadSizeAndMime(
-            mimeType = meta.mimeType,
-            sizeBytes = meta.sizeBytes,
-            fileName = meta.fileName,
-        ).exceptionOrNull()?.localizedMessage
-        val notImageErr = if (!MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)) {
-            "Cover must be an image file (JPG, PNG, WEBP, GIF, or HEIC)."
-        } else null
-        pickedCover = PickedFileInfo(meta.uri.toString(), meta.fileName, meta.mimeType, meta.sizeBytes)
-        coverError = notImageErr ?: err
+        val appContext = context.applicationContext
+        coverError = null
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = "image/jpeg",
+                    sourceLabel = source,
+                )
+                val err = FirebaseStorageHelper.validateUploadSizeAndMime(
+                    mimeType = meta.mimeType,
+                    sizeBytes = meta.sizeBytes,
+                    fileName = meta.fileName,
+                ).exceptionOrNull()?.localizedMessage
+                val notImageErr = if (!MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)) {
+                    "Cover must be an image file (JPG, PNG, WEBP, GIF, or HEIC)."
+                } else null
+                pickedCover = PickedFileInfo(meta.uri.toString(), meta.fileName, meta.mimeType, meta.sizeBytes)
+                coverError = notImageErr ?: err
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                coverError = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected cover image.")
+            }
+        }
     }
 
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -283,10 +305,11 @@ fun OwnerMusicManagementTab(vm: AppViewModel) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        val activeEdit = editingTrack
                         Text(
-                            text = if (editingTrack != null) "Edit Song: ${editingTrack!!.title}" else "Add Authorized Song",
+                            text = if (activeEdit != null) "Edit Song: ${activeEdit.title}" else "Add Authorized Song",
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (editingTrack != null) CrimsonPrimary else NoirTextPrimary,
+                            color = if (activeEdit != null) CrimsonPrimary else NoirTextPrimary,
                         )
                         if (editingTrack != null) {
                             TextButton(onClick = { resetForm() }) {
@@ -571,6 +594,7 @@ fun OwnerMusicManagementTab(vm: AppViewModel) {
                                     copyrightConfirmed = copyrightConfirmed,
                                     active = active,
                                     onProgress = onProg,
+                                    context = context.applicationContext,
                                     onComplete = { ok, _ ->
                                         isSaving = false
                                         if (ok) resetForm()
@@ -595,6 +619,7 @@ fun OwnerMusicManagementTab(vm: AppViewModel) {
                                     copyrightConfirmed = copyrightConfirmed,
                                     active = active,
                                     onProgress = onProg,
+                                    context = context.applicationContext,
                                     onComplete = { ok, _ ->
                                         isSaving = false
                                         if (ok) resetForm()
@@ -719,8 +744,9 @@ fun OwnerMusicManagementTab(vm: AppViewModel) {
                             }
                         }
 
-                        if (isActive && !playback.error.isNullOrBlank()) {
-                            Text(playback.error!!, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
+                        val errText = playback.error
+                        if (isActive && !errText.isNullOrBlank()) {
+                            Text(errText, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
                         }
 
                         Row(

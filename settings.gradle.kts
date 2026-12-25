@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "India TikTok"
+rootProject.name = "KABRAZO"
 
 include(":app")

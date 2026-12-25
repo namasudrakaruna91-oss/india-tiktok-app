@@ -210,7 +210,7 @@ object AuditReportExporter {
         val notTested = items.count { it.status == "NOT TESTED" || it.status == "UNTESTED" || it.status == "RUNNING" }
 
         val root = JSONObject().apply {
-            put("appName", "INDIA TIKTOK")
+            put("appName", "KABRAZO")
             put("appId", SeedCatalog.APP_ID)
             put("generatedAt", dateLabel)
             put("ownerHandle", "@${SeedCatalog.OWNER_USERNAME}")
@@ -348,7 +348,7 @@ object AuditReportExporter {
         val partial = items.count { it.status == "PARTIAL" }
         val notTested = items.count { it.status == "NOT TESTED" || it.status == "UNTESTED" || it.status == "RUNNING" }
 
-        canvas.drawText("INDIA TIKTOK — FULL AUDIT REPORT", margin, y, titlePaint)
+        canvas.drawText("KABRAZO — FULL AUDIT REPORT", margin, y, titlePaint)
         y += 18f
         drawWrapped("Generated: $dateLabel | App ID: ${SeedCatalog.APP_ID} | Owner: @${SeedCatalog.OWNER_USERNAME}", bodyPaint)
         drawWrapped("Summary: Total=${items.size} | PASS=$passed | FAIL=$failed | PARTIAL=$partial | NOT TESTED=$notTested | Missing Systems=${missingSystems.count { it.status != "CONFIGURED" }}", headingPaint)
@@ -408,7 +408,7 @@ object AuditReportExporter {
         val partial = items.count { it.status == "PARTIAL" }
         val notTested = items.count { it.status == "NOT TESTED" || it.status == "UNTESTED" || it.status == "RUNNING" }
 
-        lines += "INDIA TIKTOK - FULL AUDIT REPORT"
+        lines += "KABRAZO - FULL AUDIT REPORT"
         lines += "Generated: $dateLabel | App ID: ${SeedCatalog.APP_ID} | Owner: @${SeedCatalog.OWNER_USERNAME}"
         lines += "Total=${items.size} | PASS=$passed | FAIL=$failed | PARTIAL=$partial | NOT TESTED=$notTested | Missing=${missingSystems.count { it.status != "CONFIGURED" }}"
         lines += "--- TEST RESULTS ---"
@@ -524,7 +524,7 @@ object AuditReportExporter {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = result.format.mimeType
             putExtra(Intent.EXTRA_STREAM, result.shareUri)
-            putExtra(Intent.EXTRA_SUBJECT, "INDIA TIKTOK Audit Report (${result.format.name})")
+            putExtra(Intent.EXTRA_SUBJECT, "KABRAZO Audit Report (${result.format.name})")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, "Share ${result.format.label}"))

@@ -43,7 +43,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -90,23 +93,36 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
     var editDesc by remember { mutableStateOf("") }
     var editActive by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+
     fun acceptOwnerPickedUri(uri: Uri, fallbackMime: String, source: String) {
-        val meta = MediaPickerHelper.queryResolvedMediaMeta(
-            context = context,
-            uri = uri,
-            fallbackMime = fallbackMime,
-            sourceLabel = source,
-            readDuration = fallbackMime.startsWith("video/"),
-        )
-        val check = OwnerSystemPolicies.validateOwnerMediaFile(meta.fileName, meta.mimeType, meta.sizeBytes)
-        pickedMeta = meta
-        if (check.isFailure) {
-            validationError = check.exceptionOrNull()?.message
-        } else {
-            validationError = null
-            if (title.isBlank()) title = meta.fileName.substringBeforeLast('.')
-        }
+        val appContext = context.applicationContext
+        validationError = null
         lastResultMsg = null
+        scope.launch {
+            try {
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = appContext,
+                    uri = uri,
+                    fallbackMime = fallbackMime,
+                    sourceLabel = source,
+                    readDuration = fallbackMime.startsWith("video/"),
+                )
+                val check = OwnerSystemPolicies.validateOwnerMediaFile(meta.fileName, meta.mimeType, meta.sizeBytes)
+                pickedMeta = meta
+                if (check.isFailure) {
+                    validationError = check.exceptionOrNull()?.message
+                } else {
+                    validationError = null
+                    if (title.isBlank()) title = meta.fileName.substringBeforeLast('.')
+                }
+                lastResultMsg = null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                validationError = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected file.")
+            }
+        }
     }
 
     // Zero-permission Android Photo Picker with SAF OpenDocument / GetContent fallbacks
@@ -324,6 +340,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                                 title = title,
                                 description = description,
                                 onProgress = { pct -> uploadProgress = pct.coerceIn(0f, 1f) },
+                                context = context.applicationContext,
                             ) { ok, info, synced ->
                                 uploadProgress = if (ok) 1f else 0f
                                 isUploading = false

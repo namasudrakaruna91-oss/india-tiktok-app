@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">India TikTok</string>
-    <string name="brand_wordmark">INDIA TIKTOK</string>
-    <string name="tagline">Cinema Noir Short Video Platform</string>
+    <string name="app_name">KABRAZO</string>
+    <string name="brand_wordmark">KABRAZO</string>
+    <string name="tagline">Trending Videos · Short Video Platform</string>
     <string name="nav_home">Home</string>
     <string name="nav_explore">Explore</string>
     <string name="nav_upload">Create</string>
@@ -11,7 +11,7 @@
     <string name="action_sign_out">Sign out</string>
     <string name="owner_console_title">Owner Control Center</string>
     <string name="owner_login_title">Owner Authentication</string>
-    <string name="cd_app_logo">India TikTok logo</string>
+    <string name="cd_app_logo">KABRAZO logo</string>
     <string name="cd_sound_on">Mute video audio</string>
     <string name="cd_sound_off">Unmute video audio</string>
     <string name="cd_like_video">Like video</string>

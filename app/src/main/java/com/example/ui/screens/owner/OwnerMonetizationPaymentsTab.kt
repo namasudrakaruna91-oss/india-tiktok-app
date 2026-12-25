@@ -67,6 +67,8 @@ private data class PendingConfigToggle(
 @Composable
 fun OwnerMonetizationPaymentsTab(vm: AppViewModel) {
     val config by vm.ownerControlConfig.collectAsState()
+    val ownerSettingsError by vm.ownerSettingsError.collectAsState()
+    val ownerSettingsSaving by vm.ownerSettingsSaving.collectAsState()
     val payments by vm.ownerPayments.collectAsState()
     val apps by vm.monetizationApps.collectAsState()
     val withdrawals by vm.withdrawals.collectAsState()
@@ -117,11 +119,42 @@ fun OwnerMonetizationPaymentsTab(vm: AppViewModel) {
             Text("Monetization & Payments (Owner Only)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Surface(color = CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(
-                    "Default status: OFF. Individual payment range strictly enforced: ₹0 to ₹50,000. Records only — never automatically transfers real money.",
+                    "Default status: OFF. Owner can turn ON/OFF anytime. Saved in OwnerSettings/master for all users. Individual payment range strictly enforced: ₹0 to ₹50,000. Records only — never automatically transfers real money.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NoirTextPrimary,
                     modifier = Modifier.padding(12.dp),
                 )
+            }
+            if (ownerSettingsSaving) {
+                Text(
+                    "Saving Owner settings to Firestore…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarningAmber,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+            ownerSettingsError?.let { err ->
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("owner_monetization_settings_error_banner"),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { vm.retryOwnerSettingsSync() },
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.height(48.dp).testTag("owner_monetization_settings_retry"),
+                            ) { Text("Retry Sync", color = CrimsonPrimary) }
+                            TextButton(
+                                onClick = { vm.clearOwnerSettingsError() },
+                                modifier = Modifier.height(48.dp),
+                            ) { Text("Dismiss", color = NoirTextSecondary) }
+                        }
+                    }
+                }
             }
         }
 
@@ -138,7 +171,7 @@ fun OwnerMonetizationPaymentsTab(vm: AppViewModel) {
                         title = "Monetization",
                         previous = config.monetizationEnabled,
                         next = next,
-                        apply = { c, v -> c.copy(monetizationEnabled = v) },
+                        apply = { c, v -> c.copy(monetizationEnabled = v, monetizationStatus = if (v) "on" else "off") },
                         actionKey = "toggle_monetization_master",
                     )
                 },

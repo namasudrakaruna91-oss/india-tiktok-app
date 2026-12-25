@@ -43,6 +43,41 @@ service cloud.firestore {
       return isOwnerAccount() || isAdminAccount();
     }
 
+    function isMonetizationDeveloper() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/Developers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/Developers/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/Developers/$(request.auth.uid)).data.allowMonetizationControl == true;
+    }
+
+    function isFeatureControlDeveloper() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/Developers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/Developers/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/Developers/$(request.auth.uid)).data.allowFeatureControls == true;
+    }
+
+    function isValidAppUpdateConfig(data) {
+      return data.latestVersionCode is int && data.latestVersionCode >= 0
+        && data.latestVersionName is string && data.latestVersionName.size() >= 1 && data.latestVersionName.size() <= 40
+        && (!('updateMessage' in data) || (data.updateMessage is string && data.updateMessage.size() <= 1000))
+        && (!('downloadUrl' in data) || (data.downloadUrl is string && data.downloadUrl.size() <= 600))
+        && data.mandatory is bool
+        && (!('enabled' in data) || data.enabled is bool)
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
+    function isValidDeveloperEntry(data) {
+      return (!('email' in data) || (data.email is string && data.email.size() <= 160))
+        && (!('username' in data) || (data.username is string && data.username.size() <= 60))
+        && (!('userId' in data) || (data.userId is string && data.userId.size() <= 128))
+        && (!('label' in data) || (data.label is string && data.label.size() <= 60))
+        && data.allowMonetizationControl is bool
+        && (!('allowFeatureControls' in data) || data.allowFeatureControls is bool)
+        && data.active is bool
+        && (!('grantedByUid' in data) || (data.grantedByUid is string && data.grantedByUid.size() <= 128));
+    }
+
     // --- Schema Validators ---
     function isValidUser(data) {
       return data.userId is string && data.userId.size() <= 128
@@ -96,6 +131,35 @@ service cloud.firestore {
         && (!('savesCount' in data) || data.savesCount is int)
         && (!('sharesCount' in data) || data.sharesCount is int)
         && (!('licenseVerified' in data) || data.licenseVerified is bool)
+        && (!('frameHashes' in data) || (data.frameHashes is list && data.frameHashes.size() <= 10))
+        && (!('audioHash' in data) || (data.audioHash is string && data.audioHash.size() <= 128))
+        && (!('copyrightStatus' in data) || data.copyrightStatus in ['clear', 'under_review', 'blocked', 'cleared'])
+        && (!('copyrightClaimId' in data) || (data.copyrightClaimId is string && data.copyrightClaimId.size() <= 128))
+        && (!('copyrightOriginalVideoId' in data) || (data.copyrightOriginalVideoId is string && data.copyrightOriginalVideoId.size() <= 128))
+        && (!('copyrightOriginalUserId' in data) || (data.copyrightOriginalUserId is string && data.copyrightOriginalUserId.size() <= 128))
+        && isValidTs(data.createdAt) && isValidTs(data.updatedAt);
+    }
+
+    function isValidCopyrightClaim(data) {
+      return data.originalVideoId is string && data.originalVideoId.size() >= 1 && data.originalVideoId.size() <= 128
+        && data.originalUserId is string && data.originalUserId.size() >= 1 && data.originalUserId.size() <= 128
+        && (!('originalCreatorUsername' in data) || (data.originalCreatorUsername is string && data.originalCreatorUsername.size() <= 40))
+        && (!('originalCaption' in data) || (data.originalCaption is string && data.originalCaption.size() <= 500))
+        && (!('originalDurationSec' in data) || (data.originalDurationSec is int && data.originalDurationSec >= 0 && data.originalDurationSec <= 600))
+        && data.duplicateVideoId is string && data.duplicateVideoId.size() >= 1 && data.duplicateVideoId.size() <= 128
+        && data.duplicateUserId is string && data.duplicateUserId.size() >= 1 && data.duplicateUserId.size() <= 128
+        && data.originalUserId != data.duplicateUserId
+        && (!('duplicateCreatorUsername' in data) || (data.duplicateCreatorUsername is string && data.duplicateCreatorUsername.size() <= 40))
+        && (!('duplicateCaption' in data) || (data.duplicateCaption is string && data.duplicateCaption.size() <= 500))
+        && (!('duplicateDurationSec' in data) || (data.duplicateDurationSec is int && data.duplicateDurationSec >= 0 && data.duplicateDurationSec <= 600))
+        && (!('frameSimilarityPct' in data) || (data.frameSimilarityPct is int && data.frameSimilarityPct >= 0 && data.frameSimilarityPct <= 100))
+        && (!('audioMatched' in data) || data.audioMatched is bool)
+        && (!('durationMatched' in data) || data.durationMatched is bool)
+        && data.status in ['under_review', 'approved', 'rejected']
+        && (!('appealMessage' in data) || (data.appealMessage is string && data.appealMessage.size() <= 600))
+        && (!('appealSubmittedAt' in data) || isValidTs(data.appealSubmittedAt))
+        && (!('ownerDecisionNote' in data) || (data.ownerDecisionNote is string && data.ownerDecisionNote.size() <= 400))
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
         && isValidTs(data.createdAt) && isValidTs(data.updatedAt);
     }
 
@@ -320,6 +384,18 @@ service cloud.firestore {
         && data.adEndDate is string && data.adEndDate.size() <= 32
         && data.adStartTime is string && data.adStartTime.size() <= 16
         && data.adEndTime is string && data.adEndTime.size() <= 16
+        && (!('musicLibraryEnabled' in data) || data.musicLibraryEnabled is bool)
+        && (!('videoUploadsEnabled' in data) || data.videoUploadsEnabled is bool)
+        && (!('commentsEnabled' in data) || data.commentsEnabled is bool)
+        && (!('likesEnabled' in data) || data.likesEnabled is bool)
+        && (!('sharingEnabled' in data) || data.sharingEnabled is bool)
+        && (!('notificationsEnabled' in data) || data.notificationsEnabled is bool)
+        && (!('appUpdatesEnabled' in data) || data.appUpdatesEnabled is bool)
+        && (!('downloadsEnabled' in data) || data.downloadsEnabled is bool)
+        && (!('spellCheckEnabled' in data) || data.spellCheckEnabled is bool)
+        && (!('creatorCenterEnabled' in data) || data.creatorCenterEnabled is bool)
+        && (!('copyrightCheckEnabled' in data) || data.copyrightCheckEnabled is bool)
+        && (!('safeSearchEnabled' in data) || data.safeSearchEnabled is bool)
         && data.updatedBy is string && data.updatedBy.size() <= 128
         && isValidTs(data.updatedAt);
     }
@@ -528,7 +604,7 @@ service cloud.firestore {
         && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 60))
         && (incoming().status in ['draft', 'pending'] || isOwnerAccount())
         && incoming().keys().hasAll(['userId', 'creatorUsername', 'caption', 'languageCode', 'category', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'createdAt', 'updatedAt']);
+        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(videoId) && isSignedIn() && isValidVideo(incoming())
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
@@ -655,7 +731,7 @@ service cloud.firestore {
       allow get: if isValidId(notificationId) && isSignedIn() && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;
       allow create: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming())
-        && (incoming().userId == request.auth.uid || isOwnerOrAdmin());
+        && (incoming().userId == request.auth.uid || isOwnerOrAdmin() || incoming().category == 'copyright_claim');
       allow update: if isValidId(notificationId) && isSignedIn() && isValidNotification(incoming())
         && existing().userId == request.auth.uid
         && incoming().userId == existing().userId
@@ -885,8 +961,16 @@ service cloud.firestore {
     }
 
     match /OwnerSettings/{settingId} {
-      allow get, list: if isOwnerAccount();
-      allow create, update: if isValidId(settingId) && isOwnerAccount() && isValidOwnerControlConfig(incoming());
+      allow get: if isValidId(settingId) && isSignedIn();
+      allow list: if isOwnerOrAdmin();
+      allow create: if isValidId(settingId) && isOwnerAccount() && isValidOwnerControlConfig(incoming());
+      allow update: if isValidId(settingId) && (
+        (isOwnerAccount() && isValidOwnerControlConfig(incoming()))
+        || (isMonetizationDeveloper()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['monetizationEnabled', 'monetizationStatus', 'advertisementsEnabled', 'creatorPaymentsEnabled', 'updatedBy', 'updatedAt']))
+        || (isFeatureControlDeveloper()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['musicLibraryEnabled', 'videoUploadsEnabled', 'commentsEnabled', 'likesEnabled', 'sharingEnabled', 'notificationsEnabled', 'appUpdatesEnabled', 'downloadsEnabled', 'spellCheckEnabled', 'creatorCenterEnabled', 'copyrightCheckEnabled', 'safeSearchEnabled', 'updatedBy', 'updatedAt']))
+      );
       allow delete: if false;
     }
 
@@ -917,6 +1001,52 @@ service cloud.firestore {
       allow get, list: if isSignedIn() && (existing().active == true || isOwnerAccount());
       allow create, update: if isValidId(trackId) && isOwnerAccount() && isValidMusicTrack(incoming());
       allow delete: if isValidId(trackId) && isOwnerAccount();
+    }
+
+    // --- CopyrightClaims (Internal stolen-video re-upload review only) ---
+    match /CopyrightClaims/{claimId} {
+      allow get, list: if isSignedIn() && (
+        existing().originalUserId == request.auth.uid
+        || existing().duplicateUserId == request.auth.uid
+        || isOwnerOrAdmin()
+      );
+      allow create: if isValidId(claimId) && isSignedIn()
+        && isValidCopyrightClaim(incoming())
+        && incoming().duplicateUserId == request.auth.uid
+        && incoming().originalUserId != request.auth.uid
+        && incoming().status == 'under_review';
+      allow update: if isValidId(claimId) && isSignedIn()
+        && isValidCopyrightClaim(incoming())
+        && incoming().originalVideoId == existing().originalVideoId
+        && incoming().duplicateVideoId == existing().duplicateVideoId
+        && incoming().originalUserId == existing().originalUserId
+        && incoming().duplicateUserId == existing().duplicateUserId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isOwnerAccount()
+          || (existing().duplicateUserId == request.auth.uid
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['appealMessage', 'appealSubmittedAt', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // --- AppUpdateConfig (Latest app version & update message; Owner-only write) ---
+    match /AppUpdateConfig/{configId} {
+      allow get, list: if isValidId(configId) && isSignedIn();
+      allow create, update: if isValidId(configId) && isOwnerAccount() && isValidAppUpdateConfig(incoming());
+      allow delete: if false;
+    }
+
+    // --- Developers (Role registry managed strictly by Owner) ---
+    match /Developers/{devId} {
+      allow get, list: if isSignedIn() && (
+        isOwnerAccount()
+        || existing().userId == request.auth.uid
+        || (request.auth.token.email != null && existing().email == request.auth.token.email)
+      );
+      allow create, update: if isValidId(devId) && isOwnerAccount() && isValidDeveloperEntry(incoming());
+      allow delete: if isValidId(devId) && isOwnerAccount();
     }
   }
 }

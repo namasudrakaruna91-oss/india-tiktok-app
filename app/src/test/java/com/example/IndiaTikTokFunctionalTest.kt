@@ -372,7 +372,7 @@ class IndiaTikTokFunctionalTest {
 
         val jsonStr = AuditReportExporter.buildJson(items, missing, "2026-12-20 09:00:00 UTC")
         val parsed = JSONObject(jsonStr)
-        assertEquals("INDIA TIKTOK", parsed.getString("appName"))
+        assertEquals("KABRAZO", parsed.getString("appName"))
         assertEquals(2, parsed.getJSONObject("summary").getInt("totalTests"))
         assertEquals(1, parsed.getJSONObject("summary").getInt("failed"))
         assertEquals(9, parsed.getJSONArray("missingSystems").length())

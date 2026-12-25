@@ -16,9 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -218,9 +221,16 @@ fun OwnerReportsTab(vm: AppViewModel) {
 fun OwnerSecurityTab(vm: AppViewModel) {
     val license by vm.ownerLicense.collectAsState()
     val admins by vm.adminsList.collectAsState()
+    val developers by vm.developersList.collectAsState()
+    val developerError by vm.developerError.collectAsState()
 
     var licenseRefInput by remember { mutableStateOf("") }
     var licenseNote by remember { mutableStateOf("") }
+    var newDevIdentifier by remember { mutableStateOf("") }
+    var newDevLabel by remember { mutableStateOf("Developer") }
+    var newDevAllowMonetization by remember { mutableStateOf(false) }
+    var newDevAllowFeatures by remember { mutableStateOf(false) }
+    var devStatusMsg by remember { mutableStateOf<String?>(null) }
     var newAdminUid by remember { mutableStateOf("") }
     var newAdminEmail by remember { mutableStateOf("") }
     var newAdminLabel by remember { mutableStateOf("") }
@@ -261,6 +271,225 @@ fun OwnerSecurityTab(vm: AppViewModel) {
                             border = BorderStroke(1.dp, CrimsonPrimary),
                             modifier = Modifier.weight(1f).height(48.dp),
                         ) { Text("Lock Ref", color = CrimsonPrimary) }
+                    }
+                }
+            }
+        }
+
+        // --- Owner & Developers Role Management ---
+        item {
+            Text("Owner & Developers", style = MaterialTheme.typography.titleLarge, color = NoirTextPrimary)
+            Text(
+                "Add a Developer by email or username. Developers can open the Developer Panel to view diagnostics, logs, copyright claims, and reports — they cannot remove or change the Owner, and cannot toggle Monetization unless you allow it.",
+                style = MaterialTheme.typography.bodySmall,
+                color = NoirTextSecondary,
+            )
+        }
+        developerError?.let { err ->
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_developer_error_banner"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.clearDeveloperError() }) { Text("Dismiss", color = CrimsonPrimary) }
+                    }
+                }
+            }
+        }
+        devStatusMsg?.let { ok ->
+            item {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, SuccessGreen),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(ok, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.padding(12.dp))
+                }
+            }
+        }
+        // Locked Owner card (cannot be removed)
+        item {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, SuccessGreen),
+                modifier = Modifier.fillMaxWidth().testTag("owner_role_card_locked"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("OWNER · ${SeedCatalog.OWNER_DISPLAY_NAME}", style = MaterialTheme.typography.titleSmall, color = SuccessGreen)
+                        Text("${SeedCatalog.OWNER_EMAIL} (@${SeedCatalog.OWNER_USERNAME})", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                    }
+                    Surface(color = SuccessGreen.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            "PROTECTED",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = SuccessGreen,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+        // Add Developer form (by email or username)
+        item {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth().testTag("owner_add_developer_card"),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Add Developer (${developers.size})", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                    NoirInputField(
+                        value = newDevIdentifier,
+                        onValueChange = { newDevIdentifier = it },
+                        labelText = "Developer Email or @username",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_dev_identifier_input"),
+                    )
+                    NoirInputField(
+                        value = newDevLabel,
+                        onValueChange = { newDevLabel = it },
+                        labelText = "Role Label (e.g. Support Dev)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Checkbox(
+                            checked = newDevAllowMonetization,
+                            onCheckedChange = { newDevAllowMonetization = it },
+                            modifier = Modifier.testTag("owner_dev_allow_monetization_checkbox"),
+                        )
+                        Text(
+                            "Allow this Developer to toggle Ads/Monetization/Payments ON/OFF",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Checkbox(
+                            checked = newDevAllowFeatures,
+                            onCheckedChange = { newDevAllowFeatures = it },
+                            modifier = Modifier.testTag("owner_dev_allow_features_checkbox"),
+                        )
+                        Text(
+                            "Allow this Developer to toggle General App Features ON/OFF",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            devStatusMsg = null
+                            vm.addDeveloper(
+                                emailOrUsername = newDevIdentifier,
+                                label = newDevLabel,
+                                allowMonetizationControl = newDevAllowMonetization,
+                                allowFeatureControls = newDevAllowFeatures,
+                                onComplete = { ok, msg ->
+                                    if (ok) {
+                                        devStatusMsg = msg
+                                        newDevIdentifier = ""
+                                        newDevLabel = "Developer"
+                                        newDevAllowMonetization = false
+                                        newDevAllowFeatures = false
+                                    }
+                                },
+                            )
+                        },
+                        enabled = vm.isVerifiedOwner && newDevIdentifier.trim().length >= 3,
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_add_developer_button"),
+                    ) { Text("Add Developer Permission") }
+                }
+            }
+        }
+        items(developers, key = { "dev_${it.id}" }) { dev ->
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth().testTag("owner_developer_row_${dev.id}"),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${dev.label.ifBlank { "Developer" }} · ${dev.email.ifBlank { "@${dev.username}" }}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = NoirTextPrimary,
+                            )
+                            Text(
+                                buildString {
+                                    if (dev.username.isNotBlank()) append("@${dev.username} · ")
+                                    append(if (dev.userId.isNotBlank()) "UID linked" else "Pending first login")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextMuted,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { vm.removeDeveloper(dev) },
+                            enabled = vm.isVerifiedOwner,
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp).testTag("owner_remove_developer_${dev.id}"),
+                        ) { Text("Remove", color = CrimsonPrimary) }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Ads / Monetization / Payments Permission",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = dev.allowMonetizationControl,
+                            onCheckedChange = { vm.setDeveloperMonetizationAllowed(dev, it) },
+                            enabled = vm.isVerifiedOwner,
+                            colors = SwitchDefaults.colors(checkedTrackColor = SuccessGreen),
+                            modifier = Modifier.testTag("owner_dev_mon_perm_${dev.id}"),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "General Feature Controls Permission",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = dev.allowFeatureControls,
+                            onCheckedChange = { vm.setDeveloperFeatureControlAllowed(dev, it) },
+                            enabled = vm.isVerifiedOwner,
+                            colors = SwitchDefaults.colors(checkedTrackColor = InfoBlue),
+                            modifier = Modifier.testTag("owner_dev_feat_perm_${dev.id}"),
+                        )
                     }
                 }
             }

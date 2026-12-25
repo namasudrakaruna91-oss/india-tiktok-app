@@ -64,7 +64,8 @@ import com.example.ui.viewmodel.AppViewModel
 fun CreatorStudioScreen(vm: AppViewModel, onNavigate: (AppRoute, String) -> Unit) {
     val myVideosState by vm.myVideos.collectAsState()
     val flags by vm.featureFlags.collectAsState()
-    val studioEnabled = flags.firstOrNull { it.key == "creator_center" }?.enabled == true
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val studioEnabled = ownerConfig.creatorCenterEnabled || flags.firstOrNull { it.key == "creator_center" }?.enabled == true
     val vids = (myVideosState as? UiState.Success)?.data.orEmpty()
     val totalViews = vids.sumOf { it.viewsCount }
     val pending = vids.count { it.status == "pending" }
@@ -78,7 +79,7 @@ fun CreatorStudioScreen(vm: AppViewModel, onNavigate: (AppRoute, String) -> Unit
         item {
             IndiaTikTokLogoHeader(
                 title = "Creator Center",
-                subtitle = if (studioEnabled) "Creator Center flag is ON" else "Advanced studio tools gated behind feature flag creator_center = false",
+                subtitle = if (studioEnabled) "Creator Center is ON" else "Creator Center is currently OFF (Owner control)",
                 logoSize = IndiaTikTokLogoSize.MEDIUM,
             )
         }
@@ -111,9 +112,10 @@ fun CreatorStudioScreen(vm: AppViewModel, onNavigate: (AppRoute, String) -> Unit
 @Composable
 fun StudioMonetizationScreen(vm: AppViewModel) {
     val flags by vm.featureFlags.collectAsState()
+    val ownerConfig by vm.ownerControlConfig.collectAsState()
     val milestones by vm.milestones.collectAsState()
     val apps by vm.monetizationApps.collectAsState()
-    val monEnabled = flags.firstOrNull { it.key == "creator_monetization" }?.enabled == true
+    val monEnabled = ownerConfig.monetizationEnabled || flags.firstOrNull { it.key == "creator_monetization" }?.enabled == true
 
     var reason by remember { mutableStateOf("") }
     var holder by remember { mutableStateOf("") }
@@ -130,10 +132,10 @@ fun StudioMonetizationScreen(vm: AppViewModel) {
                 Icon(Icons.Filled.MonetizationOn, null, tint = CrimsonPrimary)
                 Text("Creator Monetization", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             }
-            Surface(color = CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Surface(color = if (monEnabled) SuccessGreen.copy(alpha = 0.16f) else CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(
-                    if (monEnabled) "Monetization flag is enabled. Real payouts still require a verified payment provider and Owner approval."
-                    else "Creator monetization is disabled by default (creator_monetization = false). No real payments are processed.",
+                    if (monEnabled) "Monetization is currently ON (enabled by Owner). Real payouts still require a verified payment provider and Owner approval."
+                    else "Monetization is currently OFF (disabled by Owner). Features stay inactive until the Owner turns the switch ON.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NoirTextPrimary,
                     modifier = Modifier.padding(12.dp),
@@ -194,15 +196,15 @@ fun AdvertiseIntroScreen(onNavigate: (AppRoute, String) -> Unit) {
     ) {
         item {
             IndiaTikTokLogoBanner(
-                maxWidth = 420.dp,
+                maxWidth = 210.dp,
                 cornerRadius = 16.dp,
                 showBorder = true,
                 testTag = "advertise_logo_banner",
             )
         }
         item {
-            Text("Advertise on INDIA TIKTOK", style = MaterialTheme.typography.headlineLarge, color = NoirTextPrimary)
-            Text("Reach Cinema Noir audiences across 41 regional languages. All ads require Owner approval prior to public delivery.", style = MaterialTheme.typography.bodyLarge, color = NoirTextSecondary)
+            Text("Advertise on KABRAZO", style = MaterialTheme.typography.headlineLarge, color = NoirTextPrimary)
+            Text("Reach Trending Videos audiences across 41 regional languages. All ads require Owner approval prior to public delivery.", style = MaterialTheme.typography.bodyLarge, color = NoirTextSecondary)
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
