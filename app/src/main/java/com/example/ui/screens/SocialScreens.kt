@@ -83,6 +83,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,8 +101,11 @@ import com.example.data.CopyrightClaimRecord
 import com.example.data.FirebaseStorageHelper
 import com.example.data.SeedCatalog
 import com.example.data.UiState
+import com.example.data.UploadStepLog
+import com.example.data.UploadStepStatus
 import com.example.data.VideoRecord
 import com.example.ui.viewmodel.UploadState
+import com.example.ui.viewmodel.canNavigateHomeAfterUpload
 import com.example.ui.components.IndiaTikTokLogo
 import com.example.ui.components.IndiaTikTokLogoHeader
 import com.example.ui.components.IndiaTikTokLogoSize
@@ -318,7 +322,7 @@ fun ProfileScreen(
                             modifier = Modifier.testTag("profile_version_badge"),
                         ) {
                             Text(
-                                text = "v15",
+                                text = "v16",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = NoirTextPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -711,6 +715,7 @@ private fun StatPill(label: String, value: String, onClick: () -> Unit) {
 @Composable
 fun UploadVideoScreen(
     vm: AppViewModel,
+    onUploadLockChanged: (Boolean) -> Unit = {},
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -723,6 +728,9 @@ fun UploadVideoScreen(
 
     val selectedLang by vm.selectedLanguage.collectAsState()
     val uploadState by vm.uploadState.collectAsState()
+    val stepLog by vm.uploadStepLog.collectAsState()
+    val liveAuthUid = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty().trim()
+    val isLoggedIn = vm.currentUserId.isNotBlank() && liveAuthUid.isNotBlank()
     val ownerConfig by vm.ownerControlConfig.collectAsState()
     val uploadsPaused = !ownerConfig.videoUploadsEnabled && !vm.isVerifiedOwner
     val musicPaused = !ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner
@@ -934,6 +942,12 @@ fun UploadVideoScreen(
 
     val isUploading = uploadState is UploadState.Uploading
 
+    // Keep UploadVideoScreen pinned during active upload so AuthStateListener cannot silently unmount it
+    DisposableEffect(isUploading) {
+        onUploadLockChanged(isUploading)
+        onDispose { onUploadLockChanged(false) }
+    }
+
     // Prevent accidental Back navigation from silently abandoning an active upload
     BackHandler(enabled = isUploading) {
         vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
@@ -950,14 +964,16 @@ fun UploadVideoScreen(
         }
     }
 
-    // Navigate Home ONLY after BOTH Firebase Storage upload AND Firestore document creation succeed.
-    // On any failure, uploadState is UploadState.Error and we strictly remain on the Upload screen.
-    LaunchedEffect(uploadState) {
-        val st = uploadState
-        if (st is UploadState.Success && st.storageSynced && !st.copyrightFlagged) {
-            vm.showFeedbackMessage("Upload successful")
-            vm.resetUploadState()
-            onDone()
+    // Navigate Home ONLY after ALL 5 steps succeeded (auth, file read, Storage upload, 100%, Firestore doc ID).
+    // Brief pause lets the user visually confirm all 5 green steps & Document ID.
+    // On ANY failure, we NEVER navigate away.
+    LaunchedEffect(uploadState, stepLog) {
+        if (canNavigateHomeAfterUpload(uploadState, stepLog)) {
+            delay(1500L)
+            if (canNavigateHomeAfterUpload(vm.uploadState.value, vm.uploadStepLog.value)) {
+                vm.showFeedbackMessage("Upload successful")
+                onDone()
+            }
         }
     }
 
@@ -971,6 +987,29 @@ fun UploadVideoScreen(
                 title = "Upload $mediaLabel",
                 subtitle = "All new uploads start with status: pending. Only Owner-approved items appear in public feeds.",
                 logoSize = IndiaTikTokLogoSize.MEDIUM,
+            )
+        }
+        if (!isLoggedIn) {
+            item {
+                Surface(
+                    color = CrimsonSoft,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("upload_login_first_banner"),
+                ) {
+                    Text(
+                        "Login first — NOT LOGGED IN. Please sign in with Google before uploading.",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = CrimsonPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+        item {
+            UploadStepLogCard(
+                stepLog = stepLog,
+                liveAuthUid = if (isLoggedIn) liveAuthUid else null,
             )
         }
         if (uploadsPaused) {
@@ -1559,14 +1598,13 @@ fun UploadVideoScreen(
                                 color = NoirTextPrimary,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(
-                                    onClick = {
-                                        vm.resetUploadState()
-                                        onDone()
-                                    },
-                                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
-                                    modifier = Modifier.weight(1f).height(48.dp),
-                                ) { Text("Go Home") }
+                                if (canNavigateHomeAfterUpload(st, stepLog)) {
+                                    Button(
+                                        onClick = { onDone() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_success_go_home_button"),
+                                    ) { Text("Go Home") }
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         caption = ""
@@ -1587,10 +1625,12 @@ fun UploadVideoScreen(
             }
             is UploadState.Error -> {
                 item {
+                    val failStep = st.stepNumber ?: stepLog.failedStep ?: 1
+                    val errCode = st.errorCode.ifBlank { stepLog.errorCode }.ifBlank { "UNKNOWN_ERROR" }
                     Surface(
                         color = CrimsonSoft,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, CrimsonPrimary),
+                        border = BorderStroke(1.5.dp, CrimsonPrimary),
                         modifier = Modifier.fillMaxWidth().testTag("upload_error_banner"),
                     ) {
                         Column(
@@ -1598,9 +1638,15 @@ fun UploadVideoScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Upload Failed (stayed on upload page)",
+                                text = "Step $failStep Failed — Stayed on Upload Screen",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = CrimsonPrimary,
+                            )
+                            Text(
+                                text = "Error Code: $errCode",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = WarningAmber,
+                                modifier = Modifier.testTag("upload_error_code"),
                             )
                             SelectionContainer {
                                 Text(
@@ -1669,13 +1715,14 @@ fun UploadVideoScreen(
                         context = context.applicationContext,
                     )
                 },
-                enabled = !uploadsPaused && caption.isNotBlank() && !isUploading && !isInspectingMedia && pickedValidationError == null,
+                enabled = !uploadsPaused && !isUploading && !isInspectingMedia && pickedValidationError == null && (caption.isNotBlank() || !isLoggedIn),
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_upload_button"),
             ) {
                 val pctLabel = (uploadState as? UploadState.Uploading)?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
                 Text(
                     when {
+                        !isLoggedIn -> "Login first"
                         uploadsPaused -> "Uploads Paused by Owner"
                         isInspectingMedia -> "Preparing $mediaLabel…"
                         isUploading && pctLabel != null -> "Uploading $mediaLabel… $pctLabel"
@@ -1693,6 +1740,90 @@ fun UploadVideoScreen(
             onDismiss = { showMusicPicker = false },
             onSelectTrack = { track -> vm.selectMusicForUpload(track) },
         )
+    }
+}
+
+@Composable
+private fun UploadStepLogCard(
+    stepLog: UploadStepLog,
+    liveAuthUid: String?,
+) {
+    Surface(
+        color = NoirSurfaceElevated,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            when {
+                stepLog.failedStep != null -> CrimsonPrimary
+                stepLog.allPassed -> SuccessGreen
+                else -> NoirBorder
+            },
+        ),
+        modifier = Modifier.fillMaxWidth().testTag("upload_step_log_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Upload Step Log (stays on screen on failure)",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = NoirTextPrimary,
+            )
+            stepLog.allEntries.forEach { rawEntry ->
+                val entry = if (rawEntry.stepNumber == 1 && rawEntry.status == UploadStepStatus.PENDING) {
+                    if (!liveAuthUid.isNullOrBlank()) {
+                        rawEntry.copy(status = UploadStepStatus.PASS, detail = "UID: $liveAuthUid")
+                    } else {
+                        rawEntry.copy(status = UploadStepStatus.FAIL, detail = "NOT LOGGED IN")
+                    }
+                } else {
+                    rawEntry
+                }
+                val (badgeText, badgeColor) = when (entry.status) {
+                    UploadStepStatus.PASS -> "PASS" to SuccessGreen
+                    UploadStepStatus.RUNNING -> "RUN" to WarningAmber
+                    UploadStepStatus.FAIL -> "FAIL" to CrimsonPrimary
+                    UploadStepStatus.PENDING -> "WAIT" to NoirTextMuted
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag("upload_step_${entry.stepNumber}"),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Step ${entry.stepNumber}: ${entry.title}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = NoirTextPrimary,
+                        )
+                        SelectionContainer {
+                            Text(
+                                text = entry.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when (entry.status) {
+                                    UploadStepStatus.FAIL -> CrimsonPrimary
+                                    UploadStepStatus.PASS -> SuccessGreen
+                                    UploadStepStatus.RUNNING -> WarningAmber
+                                    UploadStepStatus.PENDING -> NoirTextSecondary
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

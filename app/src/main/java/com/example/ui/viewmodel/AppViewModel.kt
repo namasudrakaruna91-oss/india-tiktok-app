@@ -39,9 +39,12 @@ import com.example.data.ReportRecord
 import com.example.data.SearchHistoryRecord
 import com.example.data.SeedCatalog
 import com.example.data.UiState
+import com.example.data.UploadStepLog
+import com.example.data.UploadStepStatus
 import com.example.data.UserRecord
 import com.example.data.VideoRecord
 import com.example.data.WithdrawalRecord
+import com.example.data.extractUploadErrorCode
 import com.example.data.unwrapFirestoreUiState
 import com.example.auth.refreshEmailVerificationStatus
 import com.example.auth.sendFirebaseEmailVerification
@@ -103,8 +106,28 @@ sealed interface UploadState {
         val copyrightMessage: String = "",
         val copyrightClaimId: String = "",
     ) : UploadState
-    data class Error(val message: String) : UploadState
+    data class Error(
+        val message: String,
+        val stepNumber: Int? = null,
+        val errorCode: String = "",
+    ) : UploadState
 }
+
+/**
+ * Navigation gate: the Upload screen may navigate to Home ONLY when ALL 5 steps succeeded
+ * (authenticated, file read, Storage upload completed, real progress reached 100%, and
+ * Firestore document created with a non-blank ID) with zero errors or copyright holds.
+ */
+fun canNavigateHomeAfterUpload(
+    state: UploadState,
+    stepLog: UploadStepLog,
+): Boolean =
+    state is UploadState.Success &&
+        state.storageSynced &&
+        !state.copyrightFlagged &&
+        state.videoId.isNotBlank() &&
+        stepLog.failedStep == null &&
+        stepLog.step5FirestoreDoc.status == UploadStepStatus.PASS
 
 class AppViewModel(
     private val repository: IndiaTikTokRepository,
@@ -139,6 +162,9 @@ class AppViewModel(
 
     private val _uploadState = MutableStateFlow<UploadState>(UploadState.Idle)
     val uploadState: StateFlow<UploadState> = _uploadState.asStateFlow()
+
+    private val _uploadStepLog = MutableStateFlow(UploadStepLog.initialForAuth(currentUserId))
+    val uploadStepLog: StateFlow<UploadStepLog> = _uploadStepLog.asStateFlow()
 
     private val _videoTelemetry = MutableStateFlow(VideoPlaybackTelemetry())
     val videoTelemetry: StateFlow<VideoPlaybackTelemetry> = _videoTelemetry.asStateFlow()
@@ -742,7 +768,36 @@ class AppViewModel(
         }
     }
 
-    fun resetUploadState() { _uploadState.value = UploadState.Idle }
+    fun resetUploadState() {
+        _uploadState.value = UploadState.Idle
+        _uploadStepLog.value = UploadStepLog.initialForAuth(
+            runCatching { com.google.firebase.Firebase.auth.currentUser?.uid }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: currentUserId.takeIf { it.isNotBlank() }
+        )
+    }
+
+    fun reportAuthLostDuringUpload() {
+        val code = "ERROR_NOT_AUTHENTICATED"
+        val msg = "Login first — authentication session ended during upload."
+        _uploadStepLog.value = _uploadStepLog.value.withStep(
+            stepNumber = 1,
+            status = UploadStepStatus.FAIL,
+            detail = "NOT LOGGED IN",
+            errorCode = code,
+            errorMessage = msg,
+        )
+        _uploadState.value = UploadState.Error(
+            message = "Step 1 [$code]: $msg",
+            stepNumber = 1,
+            errorCode = code,
+        )
+        _videoTelemetry.value = _videoTelemetry.value.copy(
+            lastUploadStatus = "Auth lost: $msg",
+            errorMessage = msg,
+        )
+        showToast("Login first")
+    }
 
     fun selectMusicForUpload(track: MusicTrackRecord?) {
         _selectedMusicForUpload.value = track
@@ -981,27 +1036,84 @@ class AppViewModel(
         if (_uploadState.value is UploadState.Uploading) {
             return
         }
-        if (currentUserId.isBlank()) {
-            val msg = "Stage: Authentication\nPlease sign in with Google before uploading."
-            _uploadState.value = UploadState.Error(msg)
+        val firebaseUid = runCatching { com.google.firebase.Firebase.auth.currentUser?.uid }.getOrNull().orEmpty().trim()
+        val effectiveUid = firebaseUid.ifBlank { currentUserId.trim() }
+        if (effectiveUid.isBlank() || (currentUserId.isBlank() && firebaseUid.isBlank())) {
+            val code = "ERROR_NOT_AUTHENTICATED"
+            val msg = "Login first"
+            _uploadStepLog.value = UploadStepLog.initialForAuth(null)
+            _uploadState.value = UploadState.Error(
+                message = "Step 1 [$code]: $msg",
+                stepNumber = 1,
+                errorCode = code,
+            )
             _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
-            showToast("Sign in required before uploading.")
+            showToast(msg)
+            return
+        }
+        if (firebaseUid.isBlank()) {
+            val code = "ERROR_NOT_AUTHENTICATED"
+            val msg = "Login first"
+            _uploadStepLog.value = UploadStepLog.initialForAuth(null)
+            _uploadState.value = UploadState.Error(
+                message = "Step 1 [$code]: $msg",
+                stepNumber = 1,
+                errorCode = code,
+            )
+            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
+            showToast(msg)
             return
         }
         if (!ownerControlConfig.value.videoUploadsEnabled && !isVerifiedOwner) {
-            val msg = "Stage: Policy Check\nVideo uploads are currently paused by the Owner."
-            _uploadState.value = UploadState.Error(msg)
+            val code = "UPLOADS_PAUSED"
+            val msg = "Video uploads are currently paused by the Owner."
+            _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid)
+            _uploadState.value = UploadState.Error(
+                message = "Policy [$code]: $msg",
+                stepNumber = 1,
+                errorCode = code,
+            )
             _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg")
             showToast(msg)
             return
         }
         val isPhoto = mediaType.equals("photo", ignoreCase = true)
+        if (videoUriHint.isBlank()) {
+            val code = "NO_FILE_SELECTED"
+            val msg = "No ${if (isPhoto) "photo" else "video"} selected. Pick a file from Gallery, Files, or Camera."
+            _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
+                stepNumber = 2,
+                status = UploadStepStatus.FAIL,
+                detail = "No file selected",
+                errorCode = code,
+                errorMessage = msg,
+            )
+            _uploadState.value = UploadState.Error(
+                message = "Step 2 [$code]: $msg",
+                stepNumber = 2,
+                errorCode = code,
+            )
+            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
+            showToast(msg)
+            return
+        }
         if (!isPhoto) {
             val durErr = com.example.data.FirebaseStorageHelper.validateVideoDuration(durationSec)
                 .exceptionOrNull()?.localizedMessage
             if (durErr != null) {
-                val msg = "Stage: Video Validation\n$durErr"
-                _uploadState.value = UploadState.Error(msg)
+                val code = "INVALID_DURATION"
+                _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
+                    stepNumber = 2,
+                    status = UploadStepStatus.FAIL,
+                    detail = durErr,
+                    errorCode = code,
+                    errorMessage = durErr,
+                )
+                _uploadState.value = UploadState.Error(
+                    message = "Step 2 [$code]: $durErr",
+                    stepNumber = 2,
+                    errorCode = code,
+                )
                 _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $durErr")
                 showToast(durErr)
                 return
@@ -1009,9 +1121,14 @@ class AppViewModel(
         }
         val me = (currentUser.value as? UiState.Success)?.data
         val label = if (isPhoto) "photo" else "video"
+        _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
+            stepNumber = 2,
+            status = UploadStepStatus.RUNNING,
+            detail = "Checking selected $label…",
+        )
         _uploadState.value = UploadState.Uploading(
             progress = 0f,
-            stage = "Verifying $label file and authentication…",
+            stage = "Step 1 OK · Checking $label file…",
             bytesTransferred = 0L,
             totalBytes = sizeBytes.coerceAtLeast(0L),
         )
@@ -1053,6 +1170,15 @@ class AppViewModel(
                             totalBytes = total,
                         )
                     },
+                    onStepLogUpdate = { step, status, detail, errorCode, errorMessage ->
+                        _uploadStepLog.value = _uploadStepLog.value.withStep(
+                            stepNumber = step,
+                            status = status,
+                            detail = detail,
+                            errorCode = errorCode,
+                            errorMessage = errorMessage,
+                        )
+                    },
                 )
                 if (res.isSuccess) {
                     val outcome = res.getOrThrow()
@@ -1082,25 +1208,58 @@ class AppViewModel(
                         }
                     )
                 } else {
-                    val err = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed. Please check connection and try again.") }
+                    val thrown = res.exceptionOrNull()
+                    val err = thrown?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed. Please check connection and try again.") }
                         ?: "Upload failed. Please check connection and try again."
-                    _uploadState.value = UploadState.Error(err)
+                    val currentLog = _uploadStepLog.value
+                    val code = currentLog.errorCode.ifBlank { extractUploadErrorCode(thrown) }
+                    val failStep = currentLog.failedStep ?: 3
+                    if (currentLog.failedStep == null) {
+                        _uploadStepLog.value = currentLog.withStep(
+                            stepNumber = failStep,
+                            status = UploadStepStatus.FAIL,
+                            detail = err,
+                            errorCode = code,
+                            errorMessage = err,
+                        )
+                    }
+                    _uploadState.value = UploadState.Error(
+                        message = err,
+                        stepNumber = failStep,
+                        errorCode = code,
+                    )
                     _videoTelemetry.value = _videoTelemetry.value.copy(
-                        lastUploadStatus = "Upload failed: $err",
+                        lastUploadStatus = "Upload failed (Step $failStep [$code]): $err",
                         errorMessage = err,
                     )
-                    showToast(err)
+                    showToast("Step $failStep failed ($code)")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 val err = MediaPickerHelper.formatUploadThrowable(t, "Unexpected upload error.")
-                _uploadState.value = UploadState.Error(err)
+                val code = extractUploadErrorCode(t)
+                val currentLog = _uploadStepLog.value
+                val failStep = currentLog.failedStep ?: 3
+                if (currentLog.failedStep == null) {
+                    _uploadStepLog.value = currentLog.withStep(
+                        stepNumber = failStep,
+                        status = UploadStepStatus.FAIL,
+                        detail = err,
+                        errorCode = code,
+                        errorMessage = err,
+                    )
+                }
+                _uploadState.value = UploadState.Error(
+                    message = err,
+                    stepNumber = failStep,
+                    errorCode = code,
+                )
                 _videoTelemetry.value = _videoTelemetry.value.copy(
-                    lastUploadStatus = "Upload failed: $err",
+                    lastUploadStatus = "Upload failed (Step $failStep [$code]): $err",
                     errorMessage = err,
                 )
-                showToast(err)
+                showToast("Step $failStep failed ($code)")
             }
         }
     }

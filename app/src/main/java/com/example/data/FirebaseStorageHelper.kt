@@ -406,7 +406,11 @@ object FirebaseStorageHelper {
                 if (context != null && shouldFallbackToStream(putFileErr)) {
                     val appCtx = context.applicationContext
                     val stream = withContext(Dispatchers.IO) {
-                        appCtx.contentResolver.openInputStream(uploadUri)
+                        if (uploadUri.scheme.equals("file", ignoreCase = true) && !uploadUri.path.isNullOrBlank()) {
+                            java.io.FileInputStream(File(uploadUri.path!!))
+                        } else {
+                            appCtx.contentResolver.openInputStream(uploadUri)
+                        }
                     } ?: throw putFileErr
                     activeStream = stream
                     val streamTask = storageRef.putStream(stream, metadata)

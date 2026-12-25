@@ -122,6 +122,7 @@ import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.viewmodel.AppViewModel
 import com.example.ui.viewmodel.UploadState
+import com.example.ui.viewmodel.canNavigateHomeAfterUpload
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -139,10 +140,19 @@ fun IndiaTikTokApp(
     var ownerLoginMode by remember { mutableStateOf(false) }
     var pendingOwnerRedirect by remember { mutableStateOf(false) }
     var showSplash by remember { mutableStateOf(pendingVideoId.isNullOrBlank()) }
+    var activeUploadLock by remember { mutableStateOf(false) }
+    var pendingAuthSyncAfterUpload by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             val signedInUser = auth.currentUser
+            if (activeUploadLock && (signedInUser == null || signedInUser.uid != currentUser?.uid)) {
+                // Do NOT tear down AuthenticatedShell/UploadVideoScreen mid-upload; defer swap
+                // so Step 1 / the red error box stays visible instead of resetting to Home.
+                pendingAuthSyncAfterUpload = true
+                return@AuthStateListener
+            }
+            pendingAuthSyncAfterUpload = false
             currentUser = signedInUser
             if (signedInUser != null) {
                 val isOwner = signedInUser.email.equals(SeedCatalog.OWNER_EMAIL, ignoreCase = true) &&
@@ -155,6 +165,13 @@ fun IndiaTikTokApp(
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(activeUploadLock, pendingAuthSyncAfterUpload) {
+        if (!activeUploadLock && pendingAuthSyncAfterUpload) {
+            pendingAuthSyncAfterUpload = false
+            currentUser = Firebase.auth.currentUser
+        }
     }
 
     LaunchedEffect(showSplash) {
@@ -247,7 +264,11 @@ fun IndiaTikTokApp(
                     freshIsOwner
                 },
                 onOwnerRedirectConsumed = { pendingOwnerRedirect = false },
+                authLostDuringUpload = activeUploadLock && pendingAuthSyncAfterUpload,
+                onUploadLockChanged = { locked -> activeUploadLock = locked },
                 onSignOut = {
+                    activeUploadLock = false
+                    pendingAuthSyncAfterUpload = false
                     ownerLoginMode = false
                     pendingOwnerRedirect = false
                     onDeepLinkConsumed()
@@ -268,6 +289,8 @@ private fun AuthenticatedShell(
     onDeepLinkConsumed: () -> Unit = {},
     onOwnerLoginAttempt: () -> Boolean = { false },
     onOwnerRedirectConsumed: () -> Unit = {},
+    authLostDuringUpload: Boolean = false,
+    onUploadLockChanged: (Boolean) -> Unit = {},
     onSignOut: () -> Unit,
 ) {
     val backStack = rememberSaveable(
@@ -320,6 +343,12 @@ private fun AuthenticatedShell(
     LaunchedEffect(isPermittedDeveloper) {
         if (!isPermittedDeveloper && !vm.isVerifiedOwner && showDeveloperPanel) {
             showDeveloperPanel = false
+        }
+    }
+
+    LaunchedEffect(authLostDuringUpload) {
+        if (authLostDuringUpload && current.route == AppRoute.UPLOAD) {
+            vm.reportAuthLostDuringUpload()
         }
     }
 
@@ -525,7 +554,16 @@ private fun AuthenticatedShell(
                                     onOpenDevPanel = if (isPermittedDeveloper) { { showDeveloperPanel = true } } else null,
                                     onSignOut = onSignOut,
                                 )
-                                AppRoute.UPLOAD -> UploadVideoScreen(vm) { navigate(AppRoute.HOME) }
+                                AppRoute.UPLOAD -> UploadVideoScreen(
+                                    vm = vm,
+                                    onUploadLockChanged = onUploadLockChanged,
+                                    onDone = {
+                                        if (canNavigateHomeAfterUpload(vm.uploadState.value, vm.uploadStepLog.value)) {
+                                            vm.resetUploadState()
+                                            navigate(AppRoute.HOME)
+                                        }
+                                    },
+                                )
                                 AppRoute.NOTIFICATIONS -> NotificationsScreen(vm)
                                 AppRoute.SETTINGS -> SettingsScreen(vm, ::navigate, onSignOut)
                                 AppRoute.SETUP -> SetupProfileScreen(vm) { navigate(AppRoute.PROFILE) }

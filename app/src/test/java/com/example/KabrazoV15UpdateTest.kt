@@ -7,11 +7,15 @@ import com.example.data.FirebaseStorageHelper
 import com.example.data.ItunesHttpResponse
 import com.example.data.ItunesMusicSearchService
 import com.example.data.MusicSearchUiState
+import com.example.data.UploadStepLog
+import com.example.data.UploadStepStatus
 import com.example.data.VideoRecord
+import com.example.data.extractUploadErrorCode
 import com.example.ui.util.MediaDownloader
 import com.example.ui.util.MediaPickerHelper
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.viewmodel.UploadState
+import com.example.ui.viewmodel.canNavigateHomeAfterUpload
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -26,7 +30,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class KabrazoV15UpdateTest {
 
     // --- Part 2: Online iTunes Search API Tests ---
@@ -214,10 +218,10 @@ class KabrazoV15UpdateTest {
         assertEquals("10.00 MB / 25.00 MB", MediaPickerHelper.formatBytesProgress(sent, total))
     }
 
-    // --- Part 1, 3 (v15), and 4 (Button Layout) Verification ---
+    // --- Part 1, 3 (v16), and 4 (Button Layout) Verification ---
 
     @Test
-    fun `project source files satisfy KABRAZO branding, SEO, Profile v15, and button placement`() {
+    fun `project source files satisfy KABRAZO branding, SEO, Profile v16, and button placement`() {
         val root = File(System.getProperty("user.dir") ?: ".").let { cwd ->
             if (File(cwd, "src/main").exists()) cwd.parentFile ?: cwd else cwd
         }
@@ -244,14 +248,24 @@ class KabrazoV15UpdateTest {
         assertTrue(downloaderKt.contains("kabrazo_\${safeName}"))
         assertEquals("https://indiatiktok.app/watch?id=vid1", MediaDownloader.buildShareUrl("vid1"))
 
-        // 4. ProfileScreen displays visible v15 badge & UploadVideoScreen uses #kabrazo default
+        // 4. ProfileScreen displays visible v16 badge & UploadVideoScreen has 5-step log & Login first
         val socialKt = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
         assertTrue(socialKt.contains("profile_version_badge"))
-        assertTrue(socialKt.contains("text = \"v15\""))
+        assertTrue(socialKt.contains("text = \"v16\""))
         assertTrue(socialKt.contains("#kabrazo #mumbai"))
         assertFalse(socialKt.contains("#indiatiktok #mumbai"))
+        assertTrue(socialKt.contains("upload_step_log_card"))
+        assertTrue(socialKt.contains("upload_login_first_banner"))
+        assertTrue(socialKt.contains("Stayed on Upload Screen"))
+        assertTrue(socialKt.contains("canNavigateHomeAfterUpload"))
 
-        // 5. Auto-scroll (ON/OFF) and Sound (MUTE/UNMUTE) are in right-side action column, NOT top-right
+        // 5. IndiaTikTokApp guards AuthStateListener during active upload and gates Home redirect
+        val appKt = File(root, "app/src/main/java/com/example/ui/IndiaTikTokApp.kt").readText()
+        assertTrue(appKt.contains("activeUploadLock"))
+        assertTrue(appKt.contains("pendingAuthSyncAfterUpload"))
+        assertTrue(appKt.contains("canNavigateHomeAfterUpload"))
+
+        // 6. Auto-scroll (ON/OFF) and Sound (MUTE/UNMUTE) are in right-side action column, NOT top-right
         val videoCompKt = File(root, "app/src/main/java/com/example/ui/components/VideoComponents.kt").readText()
         assertFalse(videoCompKt.contains("Top-right sound toggle"))
         assertTrue(videoCompKt.contains("testTag = \"auto_scroll_toggle\""))
@@ -259,13 +273,72 @@ class KabrazoV15UpdateTest {
         assertTrue(videoCompKt.contains("testTag = \"sound_toggle\""))
         assertTrue(videoCompKt.contains("label = if (soundEnabled) \"UNMUTE\" else \"MUTE\""))
 
-        // 6. Top-right of Home feed AppTopBar renders only Search when transparentOverlay is true
+        // 7. Top-right of Home feed AppTopBar renders only Search when transparentOverlay is true
         val chromeKt = File(root, "app/src/main/java/com/example/ui/components/ChromeComponents.kt").readText()
         assertTrue(chromeKt.contains("if (!transparentOverlay)"))
         assertTrue(chromeKt.contains("top_bar_search_btn"))
 
-        // 7. Firestore rules allow musicPreviewUrl on Videos create
+        // 8. Firestore rules allow musicPreviewUrl on Videos create
         val rules = File(root, "firestore.rules").readText()
         assertTrue(rules.contains("'musicPreviewUrl'"))
+    }
+
+    // --- v16 5-Step Upload Diagnostics & Navigation Guard Tests ---
+
+    @Test
+    fun `unauthenticated upload step log shows NOT LOGGED IN and Login first`() {
+        val log = UploadStepLog.initialForAuth(null)
+        assertEquals(UploadStepStatus.FAIL, log.step1Auth.status)
+        assertEquals("NOT LOGGED IN", log.step1Auth.detail)
+        assertEquals(1, log.failedStep)
+        assertEquals("ERROR_NOT_AUTHENTICATED", log.errorCode)
+        assertEquals("Login first", log.errorMessage)
+        assertFalse(log.allPassed)
+    }
+
+    @Test
+    fun `authenticated upload step log tracks all 5 steps and extracts error codes`() {
+        val start = UploadStepLog.initialForAuth("uid_abc123")
+        assertEquals(UploadStepStatus.PASS, start.step1Auth.status)
+        assertEquals("UID: uid_abc123", start.step1Auth.detail)
+
+        val progressed = start
+            .withStep(2, UploadStepStatus.PASS, "25.00 MB · video/mp4")
+            .withStep(3, UploadStepStatus.PASS, "Path: videos/uid_abc123/doc1.mp4")
+            .withStep(4, UploadStepStatus.PASS, "100% (25.00 MB)")
+            .withStep(5, UploadStepStatus.PASS, "Document ID: doc1")
+        assertTrue(progressed.allPassed)
+        assertEquals(null, progressed.failedStep)
+
+        val fsErr = FirebaseFirestoreException("Missing permissions", FirebaseFirestoreException.Code.PERMISSION_DENIED)
+        assertEquals("PERMISSION_DENIED", extractUploadErrorCode(fsErr))
+        val authErr = IllegalStateException("NOT LOGGED IN — Login first")
+        assertEquals("ERROR_NOT_AUTHENTICATED", extractUploadErrorCode(authErr))
+    }
+
+    @Test
+    fun `canNavigateHomeAfterUpload allows navigation ONLY after all 5 steps succeed`() {
+        val fullPassLog = UploadStepLog.initialForAuth("uid_1")
+            .withStep(2, UploadStepStatus.PASS, "10.00 MB · video/mp4")
+            .withStep(3, UploadStepStatus.PASS, "Path: videos/uid_1/vid1.mp4")
+            .withStep(4, UploadStepStatus.PASS, "100% (10.00 MB)")
+            .withStep(5, UploadStepStatus.PASS, "Document ID: vid1")
+
+        val fullSuccess = UploadState.Success(videoId = "vid1", storageSynced = true, copyrightFlagged = false)
+        assertTrue(canNavigateHomeAfterUpload(fullSuccess, fullPassLog))
+
+        // Must NEVER navigate Home on Idle, Uploading, Error, unsynced, copyright-flagged, blank ID, or failed step
+        assertFalse(canNavigateHomeAfterUpload(UploadState.Idle, fullPassLog))
+        assertFalse(canNavigateHomeAfterUpload(UploadState.Uploading(progress = 0f, stage = "0%"), fullPassLog))
+        assertFalse(canNavigateHomeAfterUpload(UploadState.Error("Step 3 failed", 3, "STORAGE_-13021"), fullPassLog))
+        assertFalse(canNavigateHomeAfterUpload(fullSuccess.copy(storageSynced = false), fullPassLog))
+        assertFalse(canNavigateHomeAfterUpload(fullSuccess.copy(copyrightFlagged = true), fullPassLog))
+        assertFalse(canNavigateHomeAfterUpload(fullSuccess.copy(videoId = ""), fullPassLog))
+
+        val step5Pending = fullPassLog.withStep(5, UploadStepStatus.RUNNING, "Creating…")
+        assertFalse(canNavigateHomeAfterUpload(fullSuccess, step5Pending))
+
+        val step3Failed = fullPassLog.withStep(3, UploadStepStatus.FAIL, "Denied", "STORAGE_-13021", "Permission denied")
+        assertFalse(canNavigateHomeAfterUpload(fullSuccess, step3Failed))
     }
 }
