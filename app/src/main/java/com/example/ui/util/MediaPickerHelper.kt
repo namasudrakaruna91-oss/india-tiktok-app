@@ -190,6 +190,21 @@ object MediaPickerHelper {
      * before starting a Firebase Storage upload.
      */
     fun isUriReadable(context: Context, uri: Uri): Result<Unit> = try {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path.orEmpty()
+            val file = if (path.isNotBlank()) File(path) else null
+            if (file == null || !file.exists() || !file.canRead()) {
+                return Result.failure(
+                    IllegalStateException("Selected temporary file could not be read from app cache. Pick the file again.")
+                )
+            }
+            if (file.length() <= 0L) {
+                return Result.failure(
+                    IllegalStateException("Selected file is empty (0 bytes). Pick a valid video or photo.")
+                )
+            }
+            return Result.success(Unit)
+        }
         val stream = context.contentResolver.openInputStream(uri)
         if (stream == null) {
             Result.failure(

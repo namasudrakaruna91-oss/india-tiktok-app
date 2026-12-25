@@ -247,6 +247,7 @@ class IndiaTikTokRepository(
         }
         return query.snapshots().map { snap ->
             snap.toObjects(MusicTrackRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .filter { !activeOnly || it.active }
                 .sortedWith(compareByDescending<MusicTrackRecord> { it.createdAt?.seconds ?: 0L }.thenBy { it.title.lowercase() })
         }
     }
@@ -464,7 +465,7 @@ class IndiaTikTokRepository(
                     effectiveSizeBytes = file.length()
                 }
 
-                reportProgress(0.05f, "Uploading $label… 0%", 0L, effectiveSizeBytes)
+                reportProgress(0.05f, "Uploading $label… 5%", 0L, effectiveSizeBytes)
                 val uploadRes = FirebaseStorageHelper.uploadLocalUri(
                     localUriString = uploadSourceUri,
                     storagePath = targetPath,
@@ -472,14 +473,15 @@ class IndiaTikTokRepository(
                     context = appContext,
                     sizeBytes = effectiveSizeBytes,
                     onTransferProgress = { fraction, sent, total ->
-                        val pctInt = (fraction * 100f).toInt().coerceIn(0, 100)
+                        val mappedFraction = (0.05f + fraction.coerceIn(0f, 1f) * 0.90f).coerceIn(0.05f, 0.95f)
+                        val transferPct = (fraction.coerceIn(0f, 1f) * 100f).toInt().coerceIn(0, 100)
                         val bytesLabel = MediaPickerHelper.formatBytesProgress(sent, total)
                         val stage = if (total > 0L) {
-                            "Uploading $label… $pctInt% ($bytesLabel)"
+                            "Uploading $label… $transferPct% ($bytesLabel)"
                         } else {
-                            "Uploading $label… $pctInt%"
+                            "Uploading $label… $transferPct%"
                         }
-                        reportProgress(fraction, stage, sent, total)
+                        reportProgress(mappedFraction, stage, sent, total)
                     },
                 )
                 if (uploadRes.isSuccess) {

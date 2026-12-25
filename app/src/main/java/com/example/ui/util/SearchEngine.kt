@@ -105,6 +105,7 @@ object SearchEngine {
         profiles: List<ProfileRecord>,
     ): List<CreatorSearchHit> {
         val countsByUsername = videos.groupingBy { it.creatorUsername.lowercase() }.eachCount()
+        val countsByUserId = videos.filter { it.userId.isNotBlank() }.groupingBy { it.userId }.eachCount()
         val byKey = linkedMapOf<String, CreatorSearchHit>()
 
         profiles.forEach { p ->
@@ -113,7 +114,11 @@ object SearchEngine {
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(p.username) &&
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(p.displayName)
             ) {
-                val count = countsByUsername[p.username.lowercase()] ?: p.videosCount.toInt()
+                val count = maxOf(
+                    countsByUsername[p.username.lowercase()] ?: 0,
+                    countsByUserId[p.userId] ?: 0,
+                    p.videosCount.toInt(),
+                )
                 byKey[key] = CreatorSearchHit(
                     userId = p.userId,
                     username = p.username,
@@ -134,7 +139,11 @@ object SearchEngine {
                     displayName = v.creatorDisplayName.ifBlank { v.creatorUsername },
                     bio = "",
                     verified = false,
-                    videosCount = countsByUsername[v.creatorUsername.lowercase()] ?: 1,
+                    videosCount = maxOf(
+                        countsByUsername[v.creatorUsername.lowercase()] ?: 0,
+                        countsByUserId[v.userId] ?: 0,
+                        1,
+                    ),
                 )
             }
         }
@@ -362,6 +371,25 @@ object SearchEngine {
                 )
         }
 
+        val matchedCreatorIds = matchedCreators.map { it.userId }.filter { it.isNotBlank() }.toSet()
+        val matchedCreatorUsernames = matchedCreators.map { it.username.lowercase() }.filter { it.isNotBlank() }.toSet()
+        val matchedCreatorVideos = if (clean.isEmpty()) {
+            langVideos.sortedByDescending { it.viewsCount }
+        } else {
+            langVideos
+                .filter { v ->
+                    (v.userId.isNotBlank() && v.userId in matchedCreatorIds) ||
+                        v.creatorUsername.lowercase() in matchedCreatorUsernames
+                }
+                .sortedByDescending { it.viewsCount }
+        }
+
+        val combinedAllVideos = if (clean.isEmpty()) {
+            matchedVideos
+        } else {
+            (matchedVideos + matchedCreatorVideos).distinctBy { it.id }
+        }
+
         val safeSongs = musicTracks.filter {
             it.active &&
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(it.title) &&
@@ -382,7 +410,7 @@ object SearchEngine {
                 query = rawQuery.trim(),
                 normalizedQuery = norm,
                 creators = matchedCreators,
-                videos = matchedVideos,
+                videos = combinedAllVideos,
                 hashtags = matchedHashtags,
                 categories = matchedCategories,
                 songs = matchedSongs,
@@ -392,7 +420,7 @@ object SearchEngine {
                 query = rawQuery.trim(),
                 normalizedQuery = norm,
                 creators = matchedCreators,
-                videos = emptyList(),
+                videos = matchedCreatorVideos,
                 hashtags = emptyList(),
                 categories = emptyList(),
                 songs = emptyList(),

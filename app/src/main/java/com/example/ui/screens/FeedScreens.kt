@@ -707,10 +707,16 @@ fun SearchScreen(
     var activeFilter by remember { mutableStateOf(SearchFilter.ALL) }
     var activeLang by remember { mutableStateOf("All") }
 
-    val results = remember(videos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, query, activeFilter, activeLang) {
+    val searchVideos = remember(videos) {
+        val coveredLangs = videos.map { it.languageCode.lowercase() }.toSet()
+        val extras = SeedCatalog.allLanguagePreviewVideos.filter { it.languageCode.lowercase() !in coveredLangs }
+        (videos + extras).distinctBy { it.id }
+    }
+
+    val results = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, query, activeFilter, activeLang) {
         SearchEngine.search(
             rawQuery = query,
-            videos = videos,
+            videos = searchVideos,
             profiles = profiles,
             hashtagDocs = hashtagDocs,
             filter = activeFilter,
@@ -720,10 +726,10 @@ fun SearchScreen(
         )
     }
 
-    val suggestions = remember(videos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, history, query) {
+    val suggestions = remember(searchVideos, profiles, hashtagDocs, musicTracks, flaggedAdultIds, history, query) {
         SearchEngine.buildSuggestions(
             rawQuery = query,
-            videos = videos,
+            videos = searchVideos,
             profiles = profiles,
             hashtagDocs = hashtagDocs,
             recentHistory = history,

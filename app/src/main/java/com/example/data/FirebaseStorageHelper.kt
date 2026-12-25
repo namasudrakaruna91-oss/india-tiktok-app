@@ -433,7 +433,9 @@ object FirebaseStorageHelper {
             throw e
         } catch (t: Throwable) {
             Log.w(TAG, "Storage upload failed for $storagePath: ${t::class.java.simpleName}: ${t.message}")
-            Result.failure(IllegalStateException(mapStorageError(t), t))
+            val detail = mapStorageError(t)
+            val contextNote = " [path=$storagePath, mime=${contentType.ifBlank { "unknown" }}, bytes=$sizeBytes]"
+            Result.failure(IllegalStateException("$detail$contextNote", t))
         } finally {
             try {
                 activeStream?.close()

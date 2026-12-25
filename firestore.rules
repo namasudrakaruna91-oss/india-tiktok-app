@@ -998,7 +998,7 @@ service cloud.firestore {
 
     // --- MusicTracks (Authorized / Licensed Music Library — Owner-only write) ---
     match /MusicTracks/{trackId} {
-      allow get, list: if isSignedIn() && (existing().active == true || isOwnerAccount());
+      allow get, list: if isSignedIn();
       allow create, update: if isValidId(trackId) && isOwnerAccount() && isValidMusicTrack(incoming());
       allow delete: if isValidId(trackId) && isOwnerAccount();
     }

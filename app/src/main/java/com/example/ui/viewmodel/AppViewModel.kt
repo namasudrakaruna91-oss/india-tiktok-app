@@ -368,21 +368,24 @@ class AppViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultMilestones)
 
-    // Music Library: shows Firestore MusicTracks when available; falls back to bundled sample
-    // tracks and surfaces the real Firestore error/empty notice instead of showing a blank list.
+    // Music Library: shows Firestore MusicTracks first and fills any uncovered languages among the
+    // 41 supported languages with built-in offline sample previews while surfacing real errors.
     val musicLibraryState: StateFlow<MusicLibrarySnapshot> =
         repository.observeMusicTracks(activeOnly = true)
             .map { remote ->
+                val remoteLangs = remote.map { it.languageCode.lowercase() }.toSet()
+                val supplemental = SeedCatalog.allLanguageSampleMusicTracks
+                    .filter { it.languageCode.lowercase() !in remoteLangs }
                 if (remote.isNotEmpty()) {
                     MusicLibrarySnapshot(
-                        tracks = remote,
+                        tracks = remote + supplemental,
                         errorMessage = null,
                         usingFallback = false,
                     )
                 } else {
                     MusicLibrarySnapshot(
-                        tracks = SeedCatalog.defaultFallbackMusicTracks,
-                        errorMessage = "Firestore MusicTracks collection has 0 active tracks. Showing built-in sample tracks.",
+                        tracks = SeedCatalog.allLanguageSampleMusicTracks,
+                        errorMessage = "Firestore MusicTracks collection has 0 active tracks. Showing built-in sample tracks for all 41 languages.",
                         usingFallback = true,
                     )
                 }
@@ -394,8 +397,8 @@ class AppViewModel(
                 if (fsErr == null && error is CancellationException) throw error
                 emit(
                     MusicLibrarySnapshot(
-                        tracks = SeedCatalog.defaultFallbackMusicTracks,
-                        errorMessage = "${formatMusicLoadError(error)} Showing built-in sample tracks.",
+                        tracks = SeedCatalog.allLanguageSampleMusicTracks,
+                        errorMessage = "${formatMusicLoadError(error)} Showing built-in sample tracks for all 41 languages.",
                         usingFallback = true,
                     )
                 )
@@ -404,7 +407,7 @@ class AppViewModel(
                 viewModelScope,
                 SharingStarted.WhileSubscribed(5000L),
                 MusicLibrarySnapshot(
-                    tracks = SeedCatalog.defaultFallbackMusicTracks,
+                    tracks = SeedCatalog.allLanguageSampleMusicTracks,
                     errorMessage = null,
                     usingFallback = true,
                     isLoading = true,
@@ -413,8 +416,8 @@ class AppViewModel(
 
     val musicTracks: StateFlow<List<MusicTrackRecord>> =
         musicLibraryState
-            .map { it.tracks.ifEmpty { SeedCatalog.defaultFallbackMusicTracks } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultFallbackMusicTracks)
+            .map { it.tracks.ifEmpty { SeedCatalog.allLanguageSampleMusicTracks } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.allLanguageSampleMusicTracks)
 
     val musicLoadError: StateFlow<String?> =
         musicLibraryState

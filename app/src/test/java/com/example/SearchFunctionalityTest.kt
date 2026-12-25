@@ -204,4 +204,59 @@ class SearchFunctionalityTest {
         val none = SearchEngine.buildSuggestions("qqq_unknown_999", videos, profiles, hashtagDocs, recent)
         assertTrue(none.isEmpty())
     }
+
+    @Test
+    fun creatorSearchReturnsCreatorAndVideosAcrossAllAndCreatorsFilters() {
+        val byPartialDisplay = SearchEngine.search("arj", videos, profiles, hashtagDocs, SearchFilter.CREATORS)
+        assertTrue(byPartialDisplay.creators.any { it.username == "arjun_noir" })
+        assertTrue(byPartialDisplay.videos.any { it.creatorUsername == "arjun_noir" })
+
+        val byCompactHandle = SearchEngine.search("arjunnoir", videos, profiles, hashtagDocs, SearchFilter.CREATORS)
+        assertTrue(byCompactHandle.creators.any { it.username == "arjun_noir" })
+        assertTrue(byCompactHandle.videos.any { it.creatorUsername == "arjun_noir" })
+
+        val byCompactOwner = SearchEngine.search("karuna777", videos, profiles, hashtagDocs, SearchFilter.ALL)
+        assertTrue(byCompactOwner.creators.any { it.displayName == "Karuna.777" })
+    }
+
+    @Test
+    fun all41LanguagesReturnSongsAndVideosWithoutEmptyResults() {
+        assertEquals(41, SeedCatalog.defaultLanguages.size)
+        val allTracks = SeedCatalog.allLanguageSampleMusicTracks
+        val allVideos = SeedCatalog.allLanguagePreviewVideos
+
+        SeedCatalog.defaultLanguages.forEach { lang ->
+            val musicHits = filterMusicTracks(allTracks, "", lang.code, "All")
+            assertTrue("Music filter returned empty for ${lang.code} (${lang.name})", musicHits.isNotEmpty())
+            assertTrue(
+                "Music sample for ${lang.code} must have resolvable raw preview",
+                com.example.ui.util.MusicPreviewPlayer.resolveRawResId(musicHits.first().audioUrl) != null,
+            )
+
+            val videoRes = SearchEngine.search(
+                rawQuery = "",
+                videos = allVideos,
+                profiles = profiles,
+                hashtagDocs = hashtagDocs,
+                filter = SearchFilter.VIDEOS,
+                musicTracks = allTracks,
+                languageFilter = lang.code,
+            )
+            assertTrue("Video filter returned empty for ${lang.code} (${lang.name})", videoRes.videos.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun musicAndVideoSearchSupportCaseInsensitivePartialAndCompactQueries() {
+        val allTracks = SeedCatalog.allLanguageSampleMusicTracks
+        assertTrue(filterMusicTracks(allTracks, "bihufolk", "All", "All").isNotEmpty())
+        assertTrue(filterMusicTracks(allTracks, "ASSAM", "All", "All").isNotEmpty())
+        assertTrue(filterMusicTracks(allTracks, "studio", "All", "All").size >= 41)
+        assertTrue(filterMusicTracks(allTracks, "monso", "hi", "All").any { it.title.contains("Monsoon") })
+
+        val videoByCat = SearchEngine.search("fitn", videos, profiles, hashtagDocs, SearchFilter.VIDEOS)
+        assertTrue(videoByCat.videos.isNotEmpty())
+        val videoByTag = SearchEngine.search("COLABA", videos, profiles, hashtagDocs, SearchFilter.VIDEOS)
+        assertTrue(videoByTag.videos.isNotEmpty())
+    }
 }

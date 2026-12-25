@@ -433,4 +433,56 @@ test("OwnerSettings enforces monetization views target <= 2,000,000 and money ta
   );
 });
 
+test("Signed-in users can read MusicTracks while only Owner can write", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "alice@example.com",
+    email_verified: true,
+  }).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: OWNER_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const now = new Date(Date.now() - 1000);
+
+  await assertFails(unauthDb.collection("MusicTracks").get());
+
+  await assertSucceeds(
+    ownerDb.collection("MusicTracks").doc("track_1").set({
+      title: "Bihu Morning",
+      singer: "Karuna",
+      languageCode: "as",
+      languageName: "Assamese",
+      category: "Bihu / Folk",
+      durationSec: 30,
+      audioUrl: "https://example.com/bihu.mp3",
+      copyrightConfirmed: true,
+      active: true,
+      addedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(aliceDb.collection("MusicTracks").where("active", "==", true).get());
+  await assertSucceeds(aliceDb.collection("MusicTracks").get());
+  await assertSucceeds(aliceDb.collection("MusicTracks").doc("track_1").get());
+
+  await assertFails(
+    aliceDb.collection("MusicTracks").doc("track_2").set({
+      title: "Unauthorized",
+      singer: "Alice",
+      languageCode: "hi",
+      category: "Pop",
+      durationSec: 15,
+      copyrightConfirmed: true,
+      active: true,
+      addedByUid: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(aliceDb.collection("MusicTracks").doc("track_1").delete());
+});
+
 

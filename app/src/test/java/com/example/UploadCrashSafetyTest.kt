@@ -205,4 +205,22 @@ class UploadCrashSafetyTest {
         val msg = FirebaseStorageHelper.mapStorageError(java.io.IOException("stream reset by peer"))
         assertTrue(msg.contains("IOException", ignoreCase = true) || msg.contains("stream reset", ignoreCase = true))
     }
+
+    @Test
+    fun `isUriReadable validates local file URIs directly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val valid = java.io.File(context.cacheDir, "valid_${System.nanoTime()}.mp4").apply {
+            writeBytes(ByteArray(256) { 1 })
+        }
+        val empty = java.io.File(context.cacheDir, "empty_check_${System.nanoTime()}.mp4").apply { createNewFile() }
+        val missing = java.io.File(context.cacheDir, "missing_check_${System.nanoTime()}.mp4")
+        try {
+            assertTrue(MediaPickerHelper.isUriReadable(context, Uri.fromFile(valid)).isSuccess)
+            assertTrue(MediaPickerHelper.isUriReadable(context, Uri.fromFile(empty)).isFailure)
+            assertTrue(MediaPickerHelper.isUriReadable(context, Uri.fromFile(missing)).isFailure)
+        } finally {
+            valid.delete()
+            empty.delete()
+        }
+    }
 }

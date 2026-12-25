@@ -342,4 +342,84 @@ object SeedCatalog {
             active = true,
         ),
     )
+
+    private val rawPreviewCycle: List<String> = listOf(
+        "raw://sample_bihu_breeze",
+        "raw://sample_monsoon_nights",
+        "raw://sample_mumbai_noir",
+        "raw://sample_raga_dawn",
+        "raw://sample_punjab_pulse",
+        "raw://sample_coastal_acoustic",
+    )
+
+    private val posterKeyCycle: List<String> = listOf("mumbai", "fitness", "music")
+
+    /**
+     * Full 41-language built-in offline sample music catalog (keeps [defaultFallbackMusicTracks]
+     * first and adds one royalty-free offline sample preview for every remaining language so
+     * selecting any of the 41 languages in the music filter is never empty).
+     */
+    val allLanguageSampleMusicTracks: List<MusicTrackRecord> by lazy {
+        val coveredCodes = defaultFallbackMusicTracks.map { it.languageCode.lowercase() }.toSet()
+        val extras = defaultLanguages
+            .filter { it.code.lowercase() !in coveredCodes }
+            .mapIndexed { idx, lang ->
+                val rawUrl = rawPreviewCycle[idx % rawPreviewCycle.size]
+                val safeCode = lang.code.lowercase().replace(Regex("[^a-z0-9]"), "_")
+                val category = musicCategories[idx % musicCategories.size]
+                MusicTrackRecord(
+                    id = "sample_lang_$safeCode",
+                    title = "${lang.name} Rhythm (Sample)",
+                    singer = "KABRAZO Studio",
+                    languageCode = lang.code,
+                    languageName = lang.name,
+                    category = category,
+                    durationSec = 8L,
+                    audioUrl = rawUrl,
+                    licenseNote = "Built-in royalty-free sample preview (offline)",
+                    copyrightConfirmed = true,
+                    storageSynced = false,
+                    active = true,
+                )
+            }
+        defaultFallbackMusicTracks + extras
+    }
+
+    /**
+     * Full 41-language preview videos catalog for Search/language filtering (keeps
+     * [licensedPreviewVideos] first so Home stays focused while guaranteeing every one of the
+     * 41 language filters returns matching video entries).
+     */
+    val allLanguagePreviewVideos: List<VideoRecord> by lazy {
+        val coveredCodes = licensedPreviewVideos.map { it.languageCode.lowercase() }.toSet()
+        val extras = defaultLanguages
+            .filter { it.code.lowercase() !in coveredCodes }
+            .mapIndexed { idx, lang ->
+                val safeCode = lang.code.lowercase().replace(Regex("[^a-z0-9]"), "_")
+                val poster = posterKeyCycle[idx % posterKeyCycle.size]
+                val cat = categories[(idx % (categories.size - 1)) + 1]
+                val baseTag = lang.name.lowercase().replace(Regex("[^a-z0-9]"), "")
+                VideoRecord(
+                    id = "preview_lang_$safeCode",
+                    userId = "kabrazo_regional_$safeCode",
+                    creatorUsername = "kabrazo_$safeCode",
+                    creatorDisplayName = "KABRAZO ${lang.name}",
+                    caption = "${lang.name} (${lang.nativeName}) creator showcase · Short Video Platform #$baseTag #${cat.lowercase()} #kabrazo",
+                    posterKey = poster,
+                    languageCode = lang.code,
+                    category = cat,
+                    hashtags = listOf(baseTag, cat.lowercase(), "kabrazo"),
+                    status = "approved",
+                    downloadAllowed = true,
+                    durationSec = 24L + (idx % 20),
+                    viewsCount = 12_500L + idx * 450L,
+                    likesCount = 1_400L + idx * 60L,
+                    commentsCount = 48L + idx,
+                    savesCount = 210L + idx * 8L,
+                    sharesCount = 95L + idx * 4L,
+                    licenseVerified = true,
+                )
+            }
+        licensedPreviewVideos + extras
+    }
 }

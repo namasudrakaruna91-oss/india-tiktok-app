@@ -224,6 +224,13 @@ object AppSafetyAndLanguageHelper {
         if (variants.isEmpty()) return true
         if (variants.any { foldedHaystack.contains(it) }) return true
 
+        val compactHay = foldedHaystack.replace(Regex("[_.\\-/\\s]+"), "")
+        if (variants.any { v ->
+                val cv = v.replace(Regex("[_.\\-/\\s]+"), "")
+                cv.length >= 4 && compactHay.contains(cv)
+            }
+        ) return true
+
         val primary = variants.first()
         if (primary.length >= 5) {
             val words = foldedHaystack.split(Regex("[^a-z0-9]+")).filter { it.length >= 4 }

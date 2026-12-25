@@ -121,6 +121,7 @@ import com.example.ui.theme.NoirSurfaceElevated
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.viewmodel.AppViewModel
+import com.example.ui.viewmodel.UploadState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -353,6 +354,10 @@ private fun AuthenticatedShell(
     fun navigate(route: AppRoute, param: String = "") {
         showDirectorySheet = false
         showMusicLibrary = false
+        if (current.route == AppRoute.UPLOAD && route != AppRoute.UPLOAD && vm.uploadState.value is UploadState.Uploading) {
+            vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
+            return
+        }
         if (route.category == RouteCategory.OWNER && !vm.isVerifiedOwner) {
             vm.showFeedbackMessage("Access denied: Owner authentication required.")
             return
@@ -369,6 +374,10 @@ private fun AuthenticatedShell(
     fun popBack() {
         if (showMusicLibrary) {
             showMusicLibrary = false
+            return
+        }
+        if (current.route == AppRoute.UPLOAD && vm.uploadState.value is UploadState.Uploading) {
+            vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
             return
         }
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
