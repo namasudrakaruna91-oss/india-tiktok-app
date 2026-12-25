@@ -494,10 +494,28 @@ private fun OwnerVideosTab(vm: AppViewModel) {
             Text("Video Moderation (/owner/videos)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Text("Unapproved videos remain hidden from public feeds. Only the Owner can permanently delete.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
         }
-        if (videos.isEmpty()) {
-            item { Text("Moderation queue is currently empty.", color = NoirTextMuted) }
-        } else {
-            items(videos, key = { it.id }) { v ->
+        when (val s = state) {
+            is UiState.Loading -> item { Text("Loading moderation queue…", color = NoirTextSecondary) }
+            is UiState.Error -> item {
+                Surface(
+                    color = CrimsonSoft,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().testTag("owner_videos_error_banner"),
+                ) {
+                    Text(
+                        "Failed to load videos: ${s.message}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+            is UiState.Success -> {
+                if (videos.isEmpty()) {
+                    item { Text("Moderation queue is currently empty.", color = NoirTextMuted) }
+                } else {
+                    items(videos, key = { it.id }) { v ->
                 Surface(color = NoirSurfaceElevated, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, NoirBorder), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -542,6 +560,8 @@ private fun OwnerVideosTab(vm: AppViewModel) {
                 }
             }
         }
+    }
+    }
     }
 
     rejectTarget?.let { target ->

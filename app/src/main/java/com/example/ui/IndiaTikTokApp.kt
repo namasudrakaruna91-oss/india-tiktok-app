@@ -61,7 +61,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -266,7 +269,22 @@ private fun AuthenticatedShell(
     onOwnerRedirectConsumed: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
-    val backStack = remember { mutableStateListOf(NavDestinationState(initialRoute, initialParam)) }
+    val backStack = rememberSaveable(
+        saver = listSaver(
+            save = { list -> list.flatMap { listOf(it.route.name, it.param) } },
+            restore = { saved ->
+                val restored = saved.chunked(2).mapNotNull { pair ->
+                    val routeName = pair.getOrNull(0) ?: return@mapNotNull null
+                    val route = AppRoute.entries.firstOrNull { it.name == routeName } ?: return@mapNotNull null
+                    NavDestinationState(route, pair.getOrNull(1).orEmpty())
+                }
+                (if (restored.isNotEmpty()) restored else listOf(NavDestinationState(initialRoute, initialParam)))
+                    .toMutableStateList()
+            },
+        )
+    ) {
+        mutableStateListOf(NavDestinationState(initialRoute, initialParam))
+    }
     val current = backStack.last()
     var showDirectorySheet by remember { mutableStateOf(false) }
     var showMusicLibrary by remember { mutableStateOf(false) }

@@ -86,7 +86,12 @@ fun formatMusicLoadError(error: Throwable): String {
 
 sealed interface UploadState {
     data object Idle : UploadState
-    data class Uploading(val progress: Float? = null, val stage: String = "Preparing upload…") : UploadState
+    data class Uploading(
+        val progress: Float? = null,
+        val stage: String = "Preparing upload…",
+        val bytesTransferred: Long = 0L,
+        val totalBytes: Long = 0L,
+    ) : UploadState
     data class Success(
         val videoId: String,
         val storageSynced: Boolean = false,
@@ -943,6 +948,9 @@ class AppViewModel(
         fileName: String = "",
         context: Context? = null,
     ) {
+        if (_uploadState.value is UploadState.Uploading) {
+            return
+        }
         if (!ownerControlConfig.value.videoUploadsEnabled && !isVerifiedOwner) {
             val msg = "Video uploads are currently paused by the Owner."
             _uploadState.value = UploadState.Error(msg)
@@ -963,7 +971,12 @@ class AppViewModel(
         }
         val me = (currentUser.value as? UiState.Success)?.data
         val label = if (isPhoto) "photo" else "video"
-        _uploadState.value = UploadState.Uploading(progress = null, stage = "Preparing $label upload…")
+        _uploadState.value = UploadState.Uploading(
+            progress = 0f,
+            stage = "Preparing $label upload…",
+            bytesTransferred = 0L,
+            totalBytes = sizeBytes.coerceAtLeast(0L),
+        )
         _videoTelemetry.value = _videoTelemetry.value.copy(
             lastUploadStatus = "Uploading $label…",
         )
@@ -993,6 +1006,14 @@ class AppViewModel(
                     fileName = fileName,
                     appContext = appContext,
                     copyrightCheckEnabled = ownerControlConfig.value.copyrightCheckEnabled,
+                    onTransferProgress = { progress, stage, sent, total ->
+                        _uploadState.value = UploadState.Uploading(
+                            progress = progress,
+                            stage = stage,
+                            bytesTransferred = sent,
+                            totalBytes = total,
+                        )
+                    },
                 )
                 if (res.isSuccess) {
                     val outcome = res.getOrThrow()

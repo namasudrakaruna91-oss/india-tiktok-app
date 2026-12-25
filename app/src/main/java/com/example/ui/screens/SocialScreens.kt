@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AudioFile
@@ -713,22 +715,23 @@ fun UploadVideoScreen(
     val musicPaused = !ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner
     val selectedMusic by vm.selectedMusicForUpload.collectAsState()
     var showMusicPicker by remember { mutableStateOf(false) }
-    var mediaType by remember { mutableStateOf("video") }
-    var pickedUri by remember { mutableStateOf<Uri?>(null) }
+    var mediaType by rememberSaveable { mutableStateOf("video") }
+    var pickedUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedUri by remember { mutableStateOf<Uri?>(pickedUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }) }
     var pickedMeta by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
     var pickedValidationError by remember { mutableStateOf<String?>(null) }
     var pickerLaunchError by remember { mutableStateOf<String?>(null) }
-    var pickedSource by remember { mutableStateOf("") }
+    var pickedSource by rememberSaveable { mutableStateOf("") }
     var pickedLocalAudio by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
     var localAudioError by remember { mutableStateOf<String?>(null) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var isInspectingMedia by remember { mutableStateOf(false) }
-    var caption by remember { mutableStateOf("") }
-    var hashtags by remember { mutableStateOf("#indiatiktok #mumbai") }
-    var category by remember { mutableStateOf(SeedCatalog.categories.first()) }
-    var language by remember { mutableStateOf(selectedLang) }
-    var posterKey by remember { mutableStateOf("mumbai") }
-    var downloadAllowed by remember { mutableStateOf(true) }
+    var caption by rememberSaveable { mutableStateOf("") }
+    var hashtags by rememberSaveable { mutableStateOf("#indiatiktok #mumbai") }
+    var category by rememberSaveable { mutableStateOf(SeedCatalog.categories.first()) }
+    var language by rememberSaveable { mutableStateOf(selectedLang) }
+    var posterKey by rememberSaveable { mutableStateOf("mumbai") }
+    var downloadAllowed by rememberSaveable { mutableStateOf(true) }
 
     val isPhotoMode = mediaType == "photo"
     val mediaLabel = if (isPhotoMode) "Photo" else "Video"
@@ -768,6 +771,7 @@ fun UploadVideoScreen(
                     null
                 }
                 pickedUri = uri
+                pickedUriString = uri.toString()
                 pickedMeta = meta
                 pickedSource = source
                 pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage ?: durationError
@@ -917,6 +921,22 @@ fun UploadVideoScreen(
 
     val isUploading = uploadState is UploadState.Uploading
 
+    // Prevent accidental Back navigation from silently abandoning an active upload
+    BackHandler(enabled = isUploading) {
+        vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
+    }
+
+    // Re-resolve metadata if Activity was recreated while a Gallery/Camera URI was already selected
+    LaunchedEffect(pickedUriString) {
+        val raw = pickedUriString
+        if (!raw.isNullOrBlank() && pickedMeta == null && !isInspectingMedia) {
+            val restored = runCatching { Uri.parse(raw) }.getOrNull()
+            if (restored != null) {
+                acceptPickedUri(restored, pickedSource.ifBlank { "Gallery" })
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(NoirBackground),
         contentPadding = PaddingValues(16.dp),
@@ -970,6 +990,7 @@ fun UploadVideoScreen(
                             if (mediaType != key) {
                                 mediaType = key
                                 pickedUri = null
+                                pickedUriString = null
                                 pickedMeta = null
                                 pickedSource = ""
                                 pickedValidationError = null
@@ -1082,13 +1103,32 @@ fun UploadVideoScreen(
                         Button(
                             onClick = { openGalleryWithFallback() },
                             colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("pick_gallery_button"),
-                        ) { Text("Gallery", maxLines = 1) }
+                        ) {
+                            Text(
+                                "Gallery",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         OutlinedButton(
                             onClick = { openFilesWithFallback() },
                             border = BorderStroke(1.dp, NoirBorder),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("pick_downloads_button"),
-                        ) { Text("Files", maxLines = 1, color = NoirTextPrimary) }
+                        ) {
+                            Text(
+                                "Files",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                color = NoirTextPrimary,
+                            )
+                        }
                         if (!isPhotoMode) {
                             OutlinedButton(
                                 onClick = {
@@ -1099,8 +1139,18 @@ fun UploadVideoScreen(
                                     else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                                 },
                                 border = BorderStroke(1.dp, CrimsonPrimary),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                 modifier = Modifier.weight(1f).height(48.dp).testTag("pick_camera_button"),
-                            ) { Text("Camera", maxLines = 1, color = CrimsonPrimary) }
+                            ) {
+                                Text(
+                                    "Camera",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = CrimsonPrimary,
+                                )
+                            }
                         }
                     }
                     OutlinedButton(
@@ -1392,22 +1442,61 @@ fun UploadVideoScreen(
             val uploading = uploadState as UploadState.Uploading
             item {
                 val pct = uploading.progress
-                if (pct != null) {
-                    LinearProgressIndicator(
-                        progress = { pct.coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = CrimsonPrimary,
-                        trackColor = NoirSurfaceElevated,
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = CrimsonPrimary,
-                        trackColor = NoirSurfaceElevated,
-                    )
+                val pctInt = pct?.let { (it.coerceIn(0f, 1f) * 100f).toInt() }
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().testTag("upload_progress_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = uploading.stage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WarningAmber,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
+                            Text(
+                                text = if (pctInt != null) "$pctInt%" else "…",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = NoirTextPrimary,
+                                modifier = Modifier.testTag("upload_progress_percent"),
+                            )
+                        }
+                        if (pct != null) {
+                            LinearProgressIndicator(
+                                progress = { pct.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = CrimsonPrimary,
+                                trackColor = NoirBackground,
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().height(6.dp),
+                                color = CrimsonPrimary,
+                                trackColor = NoirBackground,
+                            )
+                        }
+                        if (uploading.totalBytes > 0L) {
+                            Text(
+                                text = MediaPickerHelper.formatBytesProgress(
+                                    uploading.bytesTransferred,
+                                    uploading.totalBytes,
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(uploading.stage, style = MaterialTheme.typography.bodySmall, color = WarningAmber)
             }
         }
         when (val st = uploadState) {
@@ -1438,7 +1527,7 @@ fun UploadVideoScreen(
                                 when {
                                     st.copyrightFlagged -> "${st.copyrightMessage.ifBlank { "This video matches an earlier video by another creator and is NOT public." }} You can send an appeal from Profile -> Copyright."
                                     else -> "ID: ${st.videoId}. ${st.storageNote.ifBlank {
-                                        if (st.storageSynced) "It will appear in the public feed after Owner approval."
+                                        if (st.storageSynced) "It will appear in the Owner Panel for approval and in the public feed once approved."
                                         else "Cloud upload did not complete. Your file is NOT synced across devices yet."
                                     }}"
                                 },
@@ -1458,6 +1547,7 @@ fun UploadVideoScreen(
                                     onClick = {
                                         caption = ""
                                         pickedUri = null
+                                        pickedUriString = null
                                         pickedMeta = null
                                         pickedSource = ""
                                         pickedValidationError = null
@@ -1479,7 +1569,53 @@ fun UploadVideoScreen(
                         border = BorderStroke(1.dp, CrimsonPrimary),
                         modifier = Modifier.fillMaxWidth().testTag("upload_error_banner"),
                     ) {
-                        Text("Upload Error: ${st.message}", style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary, modifier = Modifier.padding(14.dp))
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "Upload Failed (stayed on upload page)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = CrimsonPrimary,
+                            )
+                            SelectionContainer {
+                                Text(
+                                    text = st.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NoirTextPrimary,
+                                )
+                            }
+                            if (!uploadsPaused && caption.isNotBlank() && pickedValidationError == null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.uploadVideo(
+                                            caption = caption,
+                                            languageCode = language.ifBlank { "en-IN" },
+                                            category = category,
+                                            hashtags = hashtags,
+                                            posterKey = posterKey,
+                                            downloadAllowed = downloadAllowed,
+                                            videoUriHint = pickedUri?.toString().orEmpty(),
+                                            mediaType = mediaType,
+                                            mimeType = pickedMeta?.mimeType.orEmpty(),
+                                            sizeBytes = pickedMeta?.sizeBytes ?: 0L,
+                                            durationSec = if (isPhotoMode) 0L else (pickedMeta?.durationSec ?: 0L),
+                                            musicId = selectedMusic?.id.orEmpty(),
+                                            songTitle = selectedMusic?.title.orEmpty(),
+                                            singerName = selectedMusic?.singer.orEmpty(),
+                                            fileName = pickedMeta?.fileName.orEmpty(),
+                                            context = context.applicationContext,
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, CrimsonPrimary),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("retry_upload_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry Upload", color = CrimsonPrimary)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1511,10 +1647,12 @@ fun UploadVideoScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_upload_button"),
             ) {
+                val pctLabel = (uploadState as? UploadState.Uploading)?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
                 Text(
                     when {
                         uploadsPaused -> "Uploads Paused by Owner"
                         isInspectingMedia -> "Preparing $mediaLabel…"
+                        isUploading && pctLabel != null -> "Uploading $mediaLabel… $pctLabel"
                         isUploading -> "Uploading $mediaLabel…"
                         else -> "Submit $mediaLabel (Status: pending)"
                     }

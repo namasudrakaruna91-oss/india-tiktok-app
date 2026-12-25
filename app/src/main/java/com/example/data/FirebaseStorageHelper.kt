@@ -14,6 +14,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
 
 data class StorageUploadResult(
@@ -238,20 +239,23 @@ object FirebaseStorageHelper {
         val storageEx = error as? StorageException
         val rawMsg = (error.localizedMessage ?: error.message ?: error.cause?.localizedMessage ?: error.cause?.message).orEmpty().trim()
         val typeName = error::class.java.simpleName.ifBlank { "Error" }
+        val httpCode = storageEx?.httpResultCode?.takeIf { it > 0 }?.let { " HTTP $it" }.orEmpty()
         return when {
             storageEx?.errorCode == StorageException.ERROR_BUCKET_NOT_FOUND ||
                 storageEx?.errorCode == StorageException.ERROR_PROJECT_NOT_FOUND ->
-                "Firebase Storage bucket is not enabled yet in Firebase Console. No charges were incurred."
+                "Firebase Storage bucket is not enabled yet in Firebase Console (Storage error ${storageEx.errorCode}$httpCode). Enable Storage in Firebase Console to upload videos. No charges were incurred."
             storageEx?.errorCode == StorageException.ERROR_NOT_AUTHORIZED ->
-                "Permission denied by Firebase Storage rules. You can only modify or delete your own files."
+                "Permission denied by Firebase Storage rules (code ${storageEx.errorCode}$httpCode). Check that storage.rules allows /videos/{userId}/{fileName} writes."
             storageEx?.errorCode == StorageException.ERROR_NOT_AUTHENTICATED ->
-                "Sign in with Google before uploading media to Firebase Storage."
+                "Sign in with Google before uploading media to Firebase Storage (code ${storageEx.errorCode}$httpCode)."
             storageEx?.errorCode == StorageException.ERROR_QUOTA_EXCEEDED ->
                 "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
             storageEx?.errorCode == StorageException.ERROR_RETRY_LIMIT_EXCEEDED ->
-                "Network timeout uploading to Firebase Storage. Please check your connection and retry."
+                "Network timeout uploading to Firebase Storage (code ${storageEx.errorCode}$httpCode). Please check your connection and retry."
             storageEx?.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ->
-                "Media file could not be found in Firebase Storage."
+                "Media file could not be found in Firebase Storage (code ${storageEx.errorCode}$httpCode). Verify Storage bucket is enabled in Firebase Console."
+            storageEx?.errorCode == StorageException.ERROR_CANCELED ->
+                "Upload was cancelled before finishing."
             error is OutOfMemoryError ->
                 "Out of memory while preparing this file. Close other apps or select a smaller photo/video."
             error is SecurityException ->
@@ -262,7 +266,7 @@ object FirebaseStorageHelper {
                 "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
             storageEx != null -> {
                 val detail = rawMsg.ifBlank { "Storage error code ${storageEx.errorCode}" }
-                "Firebase Storage (${storageEx.errorCode}): $detail"
+                "Firebase Storage (${storageEx.errorCode}$httpCode): $detail"
             }
             rawMsg.isNotBlank() -> "$typeName: $rawMsg"
             else -> "Firebase Storage upload unavailable ($typeName — verify bucket & storage.rules in Console)."
@@ -275,10 +279,15 @@ object FirebaseStorageHelper {
             error is SecurityException ||
             error is IllegalArgumentException ||
             error is UnsupportedOperationException ||
+            error is IOException ||
             cause is FileNotFoundException ||
             cause is SecurityException ||
             cause is IllegalArgumentException ||
-            (error is StorageException && error.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND)
+            cause is IOException ||
+            (error is StorageException && (
+                error.errorCode == StorageException.ERROR_OBJECT_NOT_FOUND ||
+                    error.errorCode == StorageException.ERROR_UNKNOWN
+                ))
     }
 
     suspend fun uploadLocalUri(
@@ -288,8 +297,9 @@ object FirebaseStorageHelper {
         onProgress: (Float) -> Unit = {},
         context: Context? = null,
         sizeBytes: Long = 0L,
+        onTransferProgress: (fraction: Float, bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
     ): Result<StorageUploadResult> {
-        var tempCompressedFile: File? = null
+        var tempUploadFile: File? = null
         var activeStream: InputStream? = null
         return try {
             val trimmedUri = localUriString.trim()
@@ -297,8 +307,15 @@ object FirebaseStorageHelper {
                 return Result.failure(IllegalArgumentException("No file URI was provided for upload."))
             }
             val uri = Uri.parse(trimmedUri)
-            var effectiveContentType = contentType.ifBlank { "application/octet-stream" }
+            val fallbackMime = when {
+                storagePath.startsWith("images/") || storagePath.startsWith("avatars/") || storagePath.startsWith("music_covers/") -> "image/jpeg"
+                storagePath.startsWith("music_audio/") -> "audio/mpeg"
+                else -> "video/mp4"
+            }
+            var effectiveContentType = MediaPickerHelper.resolveEffectiveMime(contentType, storagePath, fallbackMime)
+                .ifBlank { fallbackMime }
             var uploadUri = uri
+            var knownTotalBytes = sizeBytes.coerceAtLeast(0L)
 
             if (context != null) {
                 val appCtx = context.applicationContext
@@ -317,14 +334,53 @@ object FirebaseStorageHelper {
                             context = appCtx,
                             uri = uri,
                             mimeType = effectiveContentType,
-                            sizeBytes = sizeBytes,
+                            sizeBytes = knownTotalBytes,
                         )
                     }
                     if (compressed != null) {
-                        tempCompressedFile = compressed
+                        tempUploadFile = compressed
                         uploadUri = Uri.fromFile(compressed)
                         effectiveContentType = "image/jpeg"
+                        knownTotalBytes = compressed.length()
                     }
+                }
+
+                // For transient content:// URIs (e.g. Android 13-15 Photo Picker videos), copy via
+                // a constant 64 KB buffer to a seekable local temp file so putFile never drops
+                // permission mid-upload and always reports accurate byte progress.
+                if (tempUploadFile == null && trimmedUri.lowercase().startsWith("content://")) {
+                    val ext = storagePath.substringAfterLast('.', "mp4").take(10)
+                    val maxCap = when {
+                        effectiveContentType.startsWith("image/") -> MAX_IMAGE_BYTES
+                        effectiveContentType.startsWith("audio/") -> MAX_AUDIO_BYTES
+                        else -> MAX_VIDEO_BYTES
+                    }
+                    val copied = withContext(Dispatchers.IO) {
+                        MediaPickerHelper.copyUriToTempFile(
+                            context = appCtx,
+                            uri = uri,
+                            extension = ext,
+                            maxBytes = maxCap,
+                        )
+                    }
+                    if (copied.isSuccess) {
+                        val file = copied.getOrThrow()
+                        tempUploadFile = file
+                        uploadUri = Uri.fromFile(file)
+                        knownTotalBytes = file.length()
+                    } else {
+                        return Result.failure(
+                            copied.exceptionOrNull()
+                                ?: IOException("Unable to copy selected file from Gallery.")
+                        )
+                    }
+                }
+            }
+
+            if (knownTotalBytes <= 0L && uploadUri.scheme == "file") {
+                val localPath = uploadUri.path
+                if (!localPath.isNullOrBlank()) {
+                    knownTotalBytes = File(localPath).takeIf { it.exists() }?.length() ?: 0L
                 }
             }
 
@@ -336,9 +392,12 @@ object FirebaseStorageHelper {
             try {
                 val task = storageRef.putFile(uploadUri, metadata)
                 task.addOnProgressListener { snap ->
-                    if (snap.totalByteCount > 0L) {
-                        val fraction = (snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()).coerceIn(0f, 1f)
+                    val total = if (snap.totalByteCount > 0L) snap.totalByteCount else knownTotalBytes
+                    val sent = snap.bytesTransferred.coerceAtLeast(0L)
+                    if (total > 0L) {
+                        val fraction = (sent.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
                         runCatching { onProgress(fraction) }
+                        runCatching { onTransferProgress(fraction, sent, total) }
                     }
                 }
                 task.await()
@@ -352,10 +411,12 @@ object FirebaseStorageHelper {
                     activeStream = stream
                     val streamTask = storageRef.putStream(stream, metadata)
                     streamTask.addOnProgressListener { snap ->
-                        val denom = if (snap.totalByteCount > 0L) snap.totalByteCount else sizeBytes
-                        if (denom > 0L) {
-                            val fraction = (snap.bytesTransferred.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                        val total = if (snap.totalByteCount > 0L) snap.totalByteCount else knownTotalBytes
+                        val sent = snap.bytesTransferred.coerceAtLeast(0L)
+                        if (total > 0L) {
+                            val fraction = (sent.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
                             runCatching { onProgress(fraction) }
+                            runCatching { onTransferProgress(fraction, sent, total) }
                         }
                     }
                     streamTask.await()
@@ -366,6 +427,7 @@ object FirebaseStorageHelper {
 
             val downloadUrl = storageRef.downloadUrl.await().toString()
             runCatching { onProgress(1f) }
+            runCatching { onTransferProgress(1f, knownTotalBytes, knownTotalBytes) }
             Result.success(StorageUploadResult(storagePath = storagePath, downloadUrl = downloadUrl))
         } catch (e: CancellationException) {
             throw e
@@ -378,7 +440,7 @@ object FirebaseStorageHelper {
             } catch (_: Throwable) {
             }
             try {
-                tempCompressedFile?.delete()
+                tempUploadFile?.delete()
             } catch (_: Throwable) {
             }
         }

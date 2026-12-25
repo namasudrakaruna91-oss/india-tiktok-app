@@ -118,4 +118,91 @@ class UploadCrashSafetyTest {
         )
         assertTrue(reported.orEmpty().contains("Out of memory", ignoreCase = true))
     }
+
+    @Test
+    fun `copyUriToTempFile preserves exact bytes and reports progress`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sourceFile = java.io.File(context.cacheDir, "sample_video_${System.nanoTime()}.mp4")
+        val payload = ByteArray(128 * 1024) { (it % 127).toByte() }
+        sourceFile.writeBytes(payload)
+        var lastCopied = 0L
+        try {
+            val result = MediaPickerHelper.copyUriToTempFile(
+                context = context,
+                uri = Uri.fromFile(sourceFile),
+                extension = "mp4",
+                maxBytes = 1024L * 1024L,
+                onBytesCopied = { lastCopied = it },
+            )
+            assertTrue(result.isSuccess)
+            val copied = result.getOrThrow()
+            try {
+                assertTrue(copied.exists())
+                assertEquals(payload.size.toLong(), copied.length())
+                assertEquals(payload.size.toLong(), lastCopied)
+                assertTrue(copied.readBytes().contentEquals(payload))
+            } finally {
+                copied.delete()
+            }
+        } finally {
+            sourceFile.delete()
+        }
+    }
+
+    @Test
+    fun `copyUriToTempFile rejects empty and oversized files and cleans up temp directory`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val emptyFile = java.io.File(context.cacheDir, "empty_${System.nanoTime()}.mp4").apply { createNewFile() }
+        val bigFile = java.io.File(context.cacheDir, "big_${System.nanoTime()}.mp4").apply {
+            writeBytes(ByteArray(2048) { 7 })
+        }
+        val tmpDir = java.io.File(context.cacheDir, "upload_tmp")
+        val beforeCount = tmpDir.listFiles()?.size ?: 0
+        try {
+            val emptyRes = MediaPickerHelper.copyUriToTempFile(context, Uri.fromFile(emptyFile), "mp4", maxBytes = 10_000L)
+            assertTrue(emptyRes.isFailure)
+            assertTrue(emptyRes.exceptionOrNull()?.message.orEmpty().contains("empty", ignoreCase = true))
+
+            val bigRes = MediaPickerHelper.copyUriToTempFile(context, Uri.fromFile(bigFile), "mp4", maxBytes = 1024L)
+            assertTrue(bigRes.isFailure)
+            assertTrue(bigRes.exceptionOrNull()?.message.orEmpty().contains("limit", ignoreCase = true))
+
+            val afterCount = tmpDir.listFiles()?.size ?: 0
+            assertEquals(beforeCount, afterCount)
+        } finally {
+            emptyFile.delete()
+            bigFile.delete()
+        }
+    }
+
+    @Test
+    fun `formatBytesProgress formats MB KB and unknown total accurately`() {
+        assertEquals(
+            "12.50 MB / 25.00 MB",
+            MediaPickerHelper.formatBytesProgress(
+                transferred = (12.5 * 1024 * 1024).toLong(),
+                total = 25L * 1024L * 1024L,
+            ),
+        )
+        assertEquals(
+            "512 KB / 1024 KB",
+            MediaPickerHelper.formatBytesProgress(
+                transferred = 512L * 1024L,
+                total = 1024L * 1024L - 10L,
+            ),
+        )
+        assertEquals(
+            "2.00 MB",
+            MediaPickerHelper.formatBytesProgress(
+                transferred = 2L * 1024L * 1024L,
+                total = 0L,
+            ),
+        )
+    }
+
+    @Test
+    fun `mapStorageError preserves IOException class and message`() {
+        val msg = FirebaseStorageHelper.mapStorageError(java.io.IOException("stream reset by peer"))
+        assertTrue(msg.contains("IOException", ignoreCase = true) || msg.contains("stream reset", ignoreCase = true))
+    }
 }

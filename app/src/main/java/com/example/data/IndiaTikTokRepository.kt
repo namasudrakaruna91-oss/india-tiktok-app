@@ -1,8 +1,10 @@
 package com.example.data
 
 import android.content.Context
+import android.net.Uri
 import com.example.R
 import com.example.ui.util.AppUpdateAndRoleHelper
+import com.example.ui.util.MediaPickerHelper
 import com.example.ui.util.VideoFingerprint
 import com.example.ui.util.VideoFingerprintHelper
 import com.google.firebase.Firebase
@@ -14,12 +16,15 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class IndiaTikTokRepository(
     private val db: FirebaseFirestore,
@@ -353,6 +358,7 @@ class IndiaTikTokRepository(
         fileName: String = "",
         appContext: Context? = null,
         copyrightCheckEnabled: Boolean = true,
+        onTransferProgress: ((Float?, String, Long, Long) -> Unit)? = null,
     ): Result<VideoUploadOutcome> {
         val uid = try { requireUid() } catch (e: Throwable) {
             if (e is CancellationException) throw e
@@ -361,7 +367,17 @@ class IndiaTikTokRepository(
         val docRef = db.collection("Videos").document()
         val isPhoto = mediaType.equals("photo", ignoreCase = true)
         val cleanMediaType = if (isPhoto) "photo" else "video"
-        val resolvedMime = mimeType.ifBlank { if (isPhoto) "image/jpeg" else "video/mp4" }
+        val fallbackMime = if (isPhoto) "image/jpeg" else "video/mp4"
+        val resolvedMime = MediaPickerHelper.resolveEffectiveMime(mimeType, fileName, fallbackMime)
+            .ifBlank { fallbackMime }
+        val reportProgress: (Float?, String, Long, Long) -> Unit = { pct, stage, sent, total ->
+            if (onTransferProgress != null) {
+                onTransferProgress(pct, stage, sent, total)
+            } else {
+                onProgress(pct, stage)
+            }
+        }
+        var tempVideoFile: File? = null
         return try {
             val cleanCaption = caption.trim().take(500)
             require(cleanCaption.isNotEmpty()) { "Caption is required." }
@@ -374,17 +390,19 @@ class IndiaTikTokRepository(
                 .distinct()
                 .take(10)
 
-            var finalVideoUrl = if (isPhoto) "" else videoUriHint.trim()
-            var finalThumbnailUrl = if (isPhoto) videoUriHint.trim() else ""
+            val trimmedUriHint = videoUriHint.trim()
+            var finalVideoUrl = if (isPhoto) "" else trimmedUriHint
+            var finalThumbnailUrl = if (isPhoto) trimmedUriHint else ""
             var storagePath = ""
-            var storageSynced = FirebaseStorageHelper.isRemoteHttpsUrl(videoUriHint.trim())
+            var storageSynced = FirebaseStorageHelper.isRemoteHttpsUrl(trimmedUriHint)
             var storageNote = when {
                 storageSynced -> "Remote HTTPS ${if (isPhoto) "photo" else "video"} URL linked."
-                videoUriHint.isBlank() -> "No file selected; saved metadata only (NOT uploaded to cloud)."
+                trimmedUriHint.isBlank() -> "No file selected; saved metadata only (NOT uploaded to cloud)."
                 else -> "Local file NOT synced to cloud yet."
             }
+            var localSourceForFingerprint = trimmedUriHint
 
-            if (FirebaseStorageHelper.isLocalUploadableUri(videoUriHint.trim())) {
+            if (FirebaseStorageHelper.isLocalUploadableUri(trimmedUriHint)) {
                 // Pre-check size & MIME locally before sending bytes to protect free-tier quota
                 FirebaseStorageHelper.validateUploadSizeAndMime(
                     mimeType = resolvedMime,
@@ -402,14 +420,67 @@ class IndiaTikTokRepository(
                     FirebaseStorageHelper.buildUserVideoPath(uid, docRef.id, ext)
                 }
                 val label = if (isPhoto) "photo" else "video"
-                onProgress(0.05f, "Uploading $label to Firebase Storage…")
+                var uploadSourceUri = trimmedUriHint
+                var effectiveSizeBytes = sizeBytes.coerceAtLeast(0L)
+
+                // Copy Gallery/SAF content:// video once via 64 KB buffer so Android 13-15 URI
+                // grants never expire mid-upload and we reuse the file for upload + fingerprint.
+                if (!isPhoto && appContext != null && trimmedUriHint.lowercase().startsWith("content://")) {
+                    reportProgress(0f, "Preparing $label copy from Gallery…", 0L, effectiveSizeBytes)
+                    val copied = withContext(Dispatchers.IO) {
+                        MediaPickerHelper.copyUriToTempFile(
+                            context = appContext.applicationContext,
+                            uri = Uri.parse(trimmedUriHint),
+                            extension = ext,
+                            maxBytes = FirebaseStorageHelper.MAX_VIDEO_BYTES,
+                            onBytesCopied = { copiedBytes ->
+                                val copyDenom = effectiveSizeBytes
+                                val copyPct = if (copyDenom > 0L) {
+                                    (copiedBytes.toDouble() / copyDenom.toDouble()).toFloat().coerceIn(0f, 1f) * 0.05f
+                                } else null
+                                reportProgress(
+                                    copyPct,
+                                    "Preparing $label… ${MediaPickerHelper.formatBytesProgress(copiedBytes, copyDenom)}",
+                                    copiedBytes,
+                                    copyDenom,
+                                )
+                            },
+                        )
+                    }
+                    if (copied.isFailure) {
+                        val copyErr = copied.exceptionOrNull()
+                            ?: IllegalStateException("Unable to read selected $label from Gallery.")
+                        return Result.failure(
+                            IllegalStateException(
+                                MediaPickerHelper.formatUploadThrowable(copyErr, "Failed to read selected $label from Gallery."),
+                                copyErr,
+                            )
+                        )
+                    }
+                    val file = copied.getOrThrow()
+                    tempVideoFile = file
+                    uploadSourceUri = Uri.fromFile(file).toString()
+                    localSourceForFingerprint = uploadSourceUri
+                    effectiveSizeBytes = file.length()
+                }
+
+                reportProgress(0.05f, "Uploading $label… 0%", 0L, effectiveSizeBytes)
                 val uploadRes = FirebaseStorageHelper.uploadLocalUri(
-                    localUriString = videoUriHint.trim(),
+                    localUriString = uploadSourceUri,
                     storagePath = targetPath,
                     contentType = resolvedMime,
-                    onProgress = { pct -> onProgress(pct, "Uploading $label… ${(pct * 100).toInt()}%") },
                     context = appContext,
-                    sizeBytes = sizeBytes,
+                    sizeBytes = effectiveSizeBytes,
+                    onTransferProgress = { fraction, sent, total ->
+                        val pctInt = (fraction * 100f).toInt().coerceIn(0, 100)
+                        val bytesLabel = MediaPickerHelper.formatBytesProgress(sent, total)
+                        val stage = if (total > 0L) {
+                            "Uploading $label… $pctInt% ($bytesLabel)"
+                        } else {
+                            "Uploading $label… $pctInt%"
+                        }
+                        reportProgress(fraction, stage, sent, total)
+                    },
                 )
                 if (uploadRes.isSuccess) {
                     val uploaded = uploadRes.getOrThrow()
@@ -423,10 +494,15 @@ class IndiaTikTokRepository(
                     storageSynced = true
                     storageNote = "Synced to Firebase Storage for cross-device viewing & sharing."
                 } else {
-                    storageSynced = false
-                    val errText = uploadRes.exceptionOrNull()?.message
-                        ?: "Firebase Storage bucket not yet enabled."
-                    storageNote = "NOT synced to cloud ($errText)"
+                    val storageErr = uploadRes.exceptionOrNull()
+                        ?: IllegalStateException("Firebase Storage upload failed. Verify Storage bucket & rules in Firebase Console.")
+                    return Result.failure(
+                        IllegalStateException(
+                            storageErr.message?.takeIf { it.isNotBlank() }
+                                ?: FirebaseStorageHelper.mapStorageError(storageErr),
+                            storageErr,
+                        )
+                    )
                 }
             }
 
@@ -438,12 +514,12 @@ class IndiaTikTokRepository(
             var copyrightOriginalUserId = ""
             var copyrightMessage = ""
 
-            if (copyrightCheckEnabled && !isPhoto && FirebaseStorageHelper.isLocalUploadableUri(videoUriHint.trim())) {
+            if (copyrightCheckEnabled && !isPhoto && FirebaseStorageHelper.isLocalUploadableUri(localSourceForFingerprint)) {
                 try {
-                    onProgress(0.92f, "Checking video originality…")
+                    reportProgress(0.95f, "Checking video originality…", 0L, 0L)
                     fingerprint = VideoFingerprintHelper.extractFingerprintSafely(
                         context = appContext,
-                        uriString = videoUriHint.trim(),
+                        uriString = localSourceForFingerprint,
                         fallbackDurationSec = durationSec,
                     )
                     if (fingerprint.isUsableForMatching) {
@@ -546,7 +622,7 @@ class IndiaTikTokRepository(
                 }
             }
 
-            onProgress(null, "Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…")
+            reportProgress(0.98f, "Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…", 0L, 0L)
             val effectiveDuration = if (isPhoto) 0L else {
                 (if (fingerprint.durationSec > 0L) fingerprint.durationSec else durationSec)
                     .coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
@@ -588,27 +664,36 @@ class IndiaTikTokRepository(
             ).filterValues { it != null } as Map<String, Any>
 
             docRef.set(payload).await()
+            reportProgress(1f, "Upload complete · Pending approval", 0L, 0L)
+
+            // Secondary hashtag index writes are fail-open so a tag hiccup never masks a created pending video.
             tags.forEach { tag ->
-                val tagId = safeId(tag)
-                val linkId = safeId("${docRef.id}_$tagId")
-                db.collection("VideoHashtags").document(linkId).set(
-                    mapOf(
-                        "videoId" to docRef.id,
-                        "tag" to tag,
-                        "userId" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
-                val tagRef = db.collection("Hashtags").document(tagId)
-                if (!tagRef.get().await().exists()) {
-                    tagRef.set(
+                try {
+                    val tagId = safeId(tag)
+                    val linkId = safeId("${docRef.id}_$tagId")
+                    db.collection("VideoHashtags").document(linkId).set(
                         mapOf(
+                            "videoId" to docRef.id,
                             "tag" to tag,
-                            "videosCount" to 1L,
-                            "viewsCount" to 0L,
+                            "userId" to uid,
                             "createdAt" to FieldValue.serverTimestamp(),
                         )
                     ).await()
+                    val tagRef = db.collection("Hashtags").document(tagId)
+                    if (!tagRef.get().await().exists()) {
+                        tagRef.set(
+                            mapOf(
+                                "tag" to tag,
+                                "videosCount" to 1L,
+                                "viewsCount" to 0L,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (tagErr: Throwable) {
+                    android.util.Log.w("VideoUpload", "Secondary hashtag write skipped for #$tag: ${tagErr.message}")
                 }
             }
             Result.success(
@@ -627,10 +712,15 @@ class IndiaTikTokRepository(
             handleFirestoreError(t, OperationType.CREATE, docRef.path)
             Result.failure(
                 IllegalStateException(
-                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Upload failed."),
+                    MediaPickerHelper.formatUploadThrowable(t, "Upload failed."),
                     t,
                 )
             )
+        } finally {
+            try {
+                tempVideoFile?.delete()
+            } catch (_: Throwable) {
+            }
         }
     }
 

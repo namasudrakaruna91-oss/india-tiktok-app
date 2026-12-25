@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
 
 data class ResolvedMediaMeta(
@@ -503,12 +504,84 @@ object MediaPickerHelper {
         0f
     }
 
+    /**
+     * Safely copies a content:// or file:// URI into a temporary file under `cacheDir/upload_tmp`
+     * using a constant 64 KB buffered stream so large videos (e.g., 25 MB - 100 MB) never load into
+     * RAM and never fail mid-upload from expiring Android 13-15 Photo Picker URI grants.
+     */
+    fun copyUriToTempFile(
+        context: Context,
+        uri: Uri,
+        extension: String = "mp4",
+        maxBytes: Long = 100L * 1024L * 1024L,
+        onBytesCopied: (Long) -> Unit = {},
+    ): Result<File> {
+        val safeExt = extension.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]"), "")
+            .take(10)
+            .ifBlank { "bin" }
+        var outFile: File? = null
+        return try {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: return Result.failure(
+                    IOException("Unable to open selected file stream from Gallery/Files. Pick the file again.")
+                )
+            val tmpDir = File(context.cacheDir, "upload_tmp").apply { mkdirs() }
+            val target = File.createTempFile("upload_media_", ".$safeExt", tmpDir)
+            outFile = target
+            var totalCopied = 0L
+            var lastReported = 0L
+            val buffer = ByteArray(64 * 1024)
+            stream.use { input ->
+                FileOutputStream(target).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        totalCopied += read
+                        if (maxBytes > 0L && totalCopied > maxBytes) {
+                            val mb = maxBytes / (1024L * 1024L)
+                            throw IllegalArgumentException("File exceeds ${mb} MB limit.")
+                        }
+                        output.write(buffer, 0, read)
+                        if (totalCopied - lastReported >= 512L * 1024L) {
+                            lastReported = totalCopied
+                            runCatching { onBytesCopied(totalCopied) }
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            if (totalCopied <= 0L || !target.exists() || target.length() <= 0L) {
+                target.delete()
+                Result.failure(
+                    IOException("Selected file is empty (0 bytes) or could not be copied from device storage.")
+                )
+            } else {
+                runCatching { onBytesCopied(totalCopied) }
+                outFile = null // Caller owns cleanup in finally
+                Result.success(target)
+            }
+        } catch (e: CancellationException) {
+            try { outFile?.delete() } catch (_: Throwable) {}
+            throw e
+        } catch (t: Throwable) {
+            try { outFile?.delete() } catch (_: Throwable) {}
+            Result.failure(IllegalStateException(mapPickerError(t), t))
+        }
+    }
+
     fun formatFileSizeLabel(bytes: Long): String {
         if (bytes <= 0L) return "Unknown size"
         val kb = bytes / 1024.0
         val mb = kb / 1024.0
         return if (mb >= 1.0) String.format(Locale.US, "%.2f MB", mb)
         else String.format(Locale.US, "%.0f KB", kb)
+    }
+
+    fun formatBytesProgress(transferred: Long, total: Long): String {
+        if (total <= 0L) return formatFileSizeLabel(transferred)
+        return "${formatFileSizeLabel(transferred)} / ${formatFileSizeLabel(total)}"
     }
 
     fun formatUploadThrowable(error: Throwable, fallback: String = "Unexpected upload error."): String {
