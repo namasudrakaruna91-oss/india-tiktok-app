@@ -1,0 +1,62 @@
+name: Deploy KABRAZO Web PWA to GitHub Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy web folder to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare web artifact
+        shell: bash
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp -r web/. _site/
+          rm -f _site/firebase.hosting.json
+          touch _site/.nojekyll
+          test -f _site/index.html
+          test -f _site/manifest.webmanifest
+          test -f _site/sw.js
+          ls -la _site
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload web folder artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          timeout: 600000
+
+      - name: Print live PWA URL
+        shell: bash
+        run: |
+          echo "KABRAZO Web PWA URL: ${{ steps.deployment.outputs.page_url }}"
+          echo "### KABRAZO Web PWA Live URL" >> "$GITHUB_STEP_SUMMARY"
+          echo "${{ steps.deployment.outputs.page_url }}" >> "$GITHUB_STEP_SUMMARY"
