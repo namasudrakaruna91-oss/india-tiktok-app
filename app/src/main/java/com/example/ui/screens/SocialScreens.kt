@@ -966,7 +966,19 @@ fun UploadVideoScreen(
         }
     }
 
-    val isUploading = uploadState is UploadState.Uploading
+    val currentUploadState = uploadState
+    val isUploading = currentUploadState is UploadState.Uploading
+
+    fun clearPendingUpload() {
+        caption = ""
+        hashtags = ""
+        pickedUri = null
+        pickedUriString = null
+        pickedMeta = null
+        pickedSource = ""
+        pickedValidationError = null
+        pickerLaunchError = null
+    }
 
     // Keep UploadVideoScreen pinned during active upload so AuthStateListener cannot silently unmount it
     DisposableEffect(isUploading) {
@@ -993,10 +1005,12 @@ fun UploadVideoScreen(
     // Navigate Home ONLY after ALL 5 steps succeeded (auth, file read, Storage upload, 100%, Firestore doc ID).
     // Brief pause lets the user visually confirm all 5 green steps & Document ID.
     // On ANY failure, we NEVER navigate away.
-    LaunchedEffect(uploadState, stepLog) {
-        if (canNavigateHomeAfterUpload(uploadState, stepLog)) {
+    LaunchedEffect(currentUploadState, stepLog) {
+        if (canNavigateHomeAfterUpload(currentUploadState, stepLog)) {
             delay(1500L)
             if (canNavigateHomeAfterUpload(vm.uploadState.value, vm.uploadStepLog.value)) {
+                clearPendingUpload()
+                vm.refreshProfileVideos()
                 vm.showFeedbackMessage("Upload successful")
                 onDone()
             }
@@ -1509,68 +1523,67 @@ fun UploadVideoScreen(
                 )
             }
         }
-        if (isUploading) {
-            val uploading = uploadState as UploadState.Uploading
-            item {
-                val pct = uploading.progress
-                val pctInt = pct?.let { (it.coerceIn(0f, 1f) * 100f).toInt() }
-                Surface(
-                    color = NoirSurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth().testTag("upload_progress_card"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+        when (val st = currentUploadState) {
+            is UploadState.Uploading -> {
+                item {
+                    val pct = st.progress
+                    val pctInt = pct?.let { (it.coerceIn(0f, 1f) * 100f).toInt() }
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("upload_progress_card"),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = uploading.stage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = WarningAmber,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            )
-                            Text(
-                                text = if (pctInt != null) "$pctInt%" else "…",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = NoirTextPrimary,
-                                modifier = Modifier.testTag("upload_progress_percent"),
-                            )
-                        }
-                        if (pct != null) {
-                            LinearProgressIndicator(
-                                progress = { pct.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(6.dp),
-                                color = CrimsonPrimary,
-                                trackColor = NoirBackground,
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth().height(6.dp),
-                                color = CrimsonPrimary,
-                                trackColor = NoirBackground,
-                            )
-                        }
-                        if (uploading.totalBytes > 0L) {
-                            Text(
-                                text = MediaPickerHelper.formatBytesProgress(
-                                    uploading.bytesTransferred,
-                                    uploading.totalBytes,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NoirTextSecondary,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = st.stage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = WarningAmber,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Text(
+                                    text = if (pctInt != null) "$pctInt%" else "…",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirTextPrimary,
+                                    modifier = Modifier.testTag("upload_progress_percent"),
+                                )
+                            }
+                            if (pct != null) {
+                                LinearProgressIndicator(
+                                    progress = { pct.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                                    color = CrimsonPrimary,
+                                    trackColor = NoirBackground,
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(6.dp),
+                                    color = CrimsonPrimary,
+                                    trackColor = NoirBackground,
+                                )
+                            }
+                            if (st.totalBytes > 0L) {
+                                Text(
+                                    text = MediaPickerHelper.formatBytesProgress(
+                                        st.bytesTransferred,
+                                        st.totalBytes,
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NoirTextSecondary,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        when (val st = uploadState) {
             is UploadState.Success -> {
                 item {
                     val syncColor = when {
@@ -1608,19 +1621,19 @@ fun UploadVideoScreen(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (canNavigateHomeAfterUpload(st, stepLog)) {
                                     Button(
-                                        onClick = { onDone() },
+                                        onClick = {
+                                            clearPendingUpload()
+                                            vm.refreshProfileVideos()
+                                            onDone()
+                                        },
                                         colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                                         modifier = Modifier.weight(1f).height(48.dp).testTag("upload_success_go_home_button"),
                                     ) { Text("Go Home") }
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        caption = ""
-                                        pickedUri = null
-                                        pickedUriString = null
-                                        pickedMeta = null
-                                        pickedSource = ""
-                                        pickedValidationError = null
+                                        clearPendingUpload()
+                                        vm.refreshProfileVideos()
                                         vm.resetUploadState()
                                     },
                                     border = BorderStroke(1.dp, NoirBorder),
@@ -1749,7 +1762,7 @@ fun UploadVideoScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_upload_button"),
             ) {
-                val pctLabel = (uploadState as? UploadState.Uploading)?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
+                val pctLabel = (currentUploadState as? UploadState.Uploading)?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
                 Text(
                     when {
                         !isLoggedIn -> "Login first"

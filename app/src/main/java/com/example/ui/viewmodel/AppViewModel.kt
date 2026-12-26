@@ -251,8 +251,16 @@ class AppViewModel(
         FeedAndSocialHelpers.deduplicateAndPaginateVideos(SeedCatalog.licensedPreviewVideos),
     )
 
+    private val _profileVideosRefreshTrigger = MutableStateFlow(0)
+
+    fun refreshProfileVideos() {
+        _profileVideosRefreshTrigger.value = _profileVideosRefreshTrigger.value + 1
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val myVideos: StateFlow<UiState<List<VideoRecord>>> =
-        repository.observeMyVideos(currentUserId)
+        _profileVideosRefreshTrigger
+            .flatMapLatest { repository.observeMyVideos(currentUserId) }
             .unwrapFirestoreUiState("Failed to load your videos")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
@@ -1278,6 +1286,7 @@ class AppViewModel(
                         detail = "Document ID: ${outcome.videoId}",
                     )
                     _selectedMusicForUpload.value = null
+                    refreshProfileVideos()
                     _uploadState.value = UploadState.Success(
                         videoId = outcome.videoId,
                         storageSynced = outcome.storageSynced,

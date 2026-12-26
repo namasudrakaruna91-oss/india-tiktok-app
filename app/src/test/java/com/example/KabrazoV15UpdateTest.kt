@@ -833,4 +833,40 @@ class KabrazoV15UpdateTest {
         assertTrue(missingFields.isFailure)
         assertTrue(missingFields.exceptionOrNull()?.message.orEmpty().contains("secure_url"))
     }
+
+    @Test
+    fun `no unsafe UploadState casts exist in main source and upload success clears pending state and refreshes profile videos`() {
+        val root = File(System.getProperty("user.dir") ?: ".").let { cwd ->
+            if (File(cwd, "src/main").exists()) cwd.parentFile ?: cwd else cwd
+        }
+        val mainDir = File(root, "app/src/main")
+        val unsafeCastRegex = Regex("""\bas\s+UploadState\.""")
+        val offending = mutableListOf<String>()
+        mainDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .forEach { file ->
+                val text = file.readText()
+                if (unsafeCastRegex.containsMatchIn(text)) {
+                    offending.add(file.relativeTo(root).path)
+                }
+            }
+        assertTrue("Unsafe 'as UploadState.' cast found in: $offending", offending.isEmpty())
+
+        val socialKt = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
+        assertTrue(socialKt.contains("val currentUploadState = uploadState"))
+        assertTrue(socialKt.contains("when (val st = currentUploadState)"))
+        assertTrue(socialKt.contains("(currentUploadState as? UploadState.Uploading)"))
+        assertTrue(socialKt.contains("fun clearPendingUpload()"))
+        assertTrue(socialKt.contains("vm.refreshProfileVideos()"))
+
+        val vmKt = File(root, "app/src/main/java/com/example/ui/viewmodel/AppViewModel.kt").readText()
+        assertTrue(vmKt.contains("fun refreshProfileVideos()"))
+        assertTrue(vmKt.contains("_profileVideosRefreshTrigger"))
+        assertTrue(vmKt.contains(".flatMapLatest { repository.observeMyVideos(currentUserId) }"))
+        // Ensure refreshProfileVideos() is invoked inside uploadVideo success branch before UploadState.Success
+        val successIdx = vmKt.indexOf("_uploadState.value = UploadState.Success(")
+        assertTrue(successIdx > 0)
+        val precedingWindow = vmKt.substring((successIdx - 200).coerceAtLeast(0), successIdx)
+        assertTrue(precedingWindow.contains("refreshProfileVideos()"))
+    }
 }
