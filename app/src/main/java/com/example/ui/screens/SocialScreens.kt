@@ -10,6 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -100,7 +103,9 @@ import coil.compose.AsyncImage
 import com.example.data.CopyrightClaimRecord
 import com.example.data.FirebaseStorageHelper
 import com.example.data.SeedCatalog
+import com.example.data.LastUploadLogRecord
 import com.example.data.UiState
+import com.example.data.UploadCrashLogStore
 import com.example.data.UploadStepLog
 import com.example.data.UploadStepStatus
 import com.example.data.VideoRecord
@@ -150,7 +155,12 @@ fun ProfileScreen(
     val myProfile = profiles.firstOrNull { it.userId == vm.currentUserId }
     val myVideos = (myVideosState as? UiState.Success)?.data.orEmpty()
     val savedVideos = allVideos.filter { it.id in savedIds }
+    val profileContext = LocalContext.current
+    LaunchedEffect(profileContext) {
+        UploadCrashLogStore.init(profileContext.applicationContext)
+    }
     val emailVerified by vm.isEmailVerified.collectAsState()
+    val lastUploadLog by vm.lastPersistedUploadLog.collectAsState()
     val myCopyrightClaims by vm.myCopyrightClaims.collectAsState()
     val copyrightError by vm.copyrightError.collectAsState()
     val isPermittedDeveloper by vm.isPermittedDeveloper.collectAsState()
@@ -322,7 +332,7 @@ fun ProfileScreen(
                             modifier = Modifier.testTag("profile_version_badge"),
                         ) {
                             Text(
-                                text = "v16",
+                                text = "v17",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = NoirTextPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -385,6 +395,14 @@ fun ProfileScreen(
                         }
                     }
                 }
+            }
+        }
+        if (lastUploadLog.hasEntry) {
+            item {
+                LastUploadCrashLogCard(
+                    record = lastUploadLog,
+                    onClear = { vm.clearLastUploadLog(profileContext.applicationContext) },
+                )
             }
         }
         item {
@@ -772,7 +790,7 @@ fun UploadVideoScreen(
                     uri = uri,
                     fallbackMime = fallbackMime,
                     sourceLabel = source,
-                    readDuration = !currentPhotoMode,
+                    readDuration = false,
                 )
                 val check = FirebaseStorageHelper.validateUploadSizeAndMime(
                     mimeType = meta.mimeType,
@@ -824,7 +842,7 @@ fun UploadVideoScreen(
                     uri = uri,
                     fallbackMime = "audio/mpeg",
                     sourceLabel = source,
-                    readDuration = true,
+                    readDuration = false,
                 )
                 val check = FirebaseStorageHelper.validateMusicAudio(
                     mimeType = meta.mimeType,
@@ -1695,25 +1713,47 @@ fun UploadVideoScreen(
         item {
             Button(
                 onClick = {
-                    vm.uploadVideo(
-                        caption = caption,
-                        languageCode = language.ifBlank { "en-IN" },
-                        category = category,
-                        hashtags = hashtags,
-                        posterKey = posterKey,
-                        downloadAllowed = downloadAllowed,
-                        videoUriHint = pickedUri?.toString().orEmpty(),
-                        mediaType = mediaType,
-                        mimeType = pickedMeta?.mimeType.orEmpty(),
-                        sizeBytes = pickedMeta?.sizeBytes ?: 0L,
-                        durationSec = if (isPhotoMode) 0L else (pickedMeta?.durationSec ?: 0L),
-                        musicId = selectedMusic?.id.orEmpty(),
-                        songTitle = selectedMusic?.title.orEmpty(),
-                        singerName = selectedMusic?.singer.orEmpty(),
-                        musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
-                        fileName = pickedMeta?.fileName.orEmpty(),
-                        context = context.applicationContext,
-                    )
+                    val appCtx = context.applicationContext
+                    try {
+                        UploadCrashLogStore.saveStepSync(
+                            context = appCtx,
+                            stepNumber = 0,
+                            stepTitle = "Upload button tapped",
+                            status = "RUNNING",
+                            detail = "mediaType=$mediaType, uri=${pickedUri?.toString().orEmpty().take(120)}",
+                        )
+                        vm.uploadVideo(
+                            caption = caption,
+                            languageCode = language.ifBlank { "en-IN" },
+                            category = category,
+                            hashtags = hashtags,
+                            posterKey = posterKey,
+                            downloadAllowed = downloadAllowed,
+                            videoUriHint = pickedUri?.toString().orEmpty(),
+                            mediaType = mediaType,
+                            mimeType = pickedMeta?.mimeType.orEmpty(),
+                            sizeBytes = pickedMeta?.sizeBytes ?: 0L,
+                            durationSec = 0L,
+                            musicId = selectedMusic?.id.orEmpty(),
+                            songTitle = selectedMusic?.title.orEmpty(),
+                            singerName = selectedMusic?.singer.orEmpty(),
+                            musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
+                            fileName = pickedMeta?.fileName.orEmpty(),
+                            context = appCtx,
+                        )
+                    } catch (t: Throwable) {
+                        val msg = MediaPickerHelper.formatUploadThrowable(t, "Upload button crash")
+                        UploadCrashLogStore.saveStepSync(
+                            context = appCtx,
+                            stepNumber = 0,
+                            stepTitle = "Upload button tapped",
+                            status = "FAIL",
+                            detail = msg,
+                            errorCode = t::class.java.simpleName,
+                            errorMessage = msg,
+                        )
+                        vm.showFeedbackMessage(msg)
+                    }
                 },
                 enabled = !uploadsPaused && !isUploading && !isInspectingMedia && pickedValidationError == null && (caption.isNotBlank() || !isLoggedIn),
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
@@ -1740,6 +1780,93 @@ fun UploadVideoScreen(
             onDismiss = { showMusicPicker = false },
             onSelectTrack = { track -> vm.selectMusicForUpload(track) },
         )
+    }
+}
+
+@Composable
+private fun LastUploadCrashLogCard(
+    record: LastUploadLogRecord,
+    onClear: () -> Unit,
+) {
+    val isBad = record.status.equals("FAIL", ignoreCase = true) ||
+        record.status.equals("CRASH", ignoreCase = true)
+    val isGood = record.status.equals("PASS", ignoreCase = true)
+    val accent = when {
+        isBad -> CrimsonPrimary
+        isGood -> SuccessGreen
+        else -> WarningAmber
+    }
+    val timeLabel = remember(record.timestampMs) {
+        if (record.timestampMs > 0L) {
+            runCatching {
+                SimpleDateFormat("dd MMM HH:mm:ss", Locale.US).format(Date(record.timestampMs))
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+    }
+    Surface(
+        color = accent.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth().testTag("profile_last_upload_log_card"),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Last Upload Step & Error",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accent,
+                )
+                TextButton(
+                    onClick = onClear,
+                    modifier = Modifier.testTag("clear_last_upload_log_button"),
+                ) {
+                    Text("Clear", color = NoirTextSecondary, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Step ${record.stepNumber}: ${record.stepTitle} [${record.status}]",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = NoirTextPrimary,
+                    )
+                    if (record.detail.isNotBlank()) {
+                        Text(
+                            text = record.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextSecondary,
+                        )
+                    }
+                    if (record.errorCode.isNotBlank() || record.errorMessage.isNotBlank()) {
+                        val errLine = listOfNotNull(
+                            record.errorCode.takeIf { it.isNotBlank() },
+                            record.errorMessage.takeIf { it.isNotBlank() },
+                        ).joinToString(": ")
+                        Text(
+                            text = "Error: $errLine",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = CrimsonPrimary,
+                        )
+                    }
+                    if (timeLabel.isNotBlank()) {
+                        Text(
+                            text = "Recorded: $timeLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextMuted,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

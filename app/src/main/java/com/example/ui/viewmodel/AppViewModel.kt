@@ -38,7 +38,9 @@ import com.example.data.ProfileRecord
 import com.example.data.ReportRecord
 import com.example.data.SearchHistoryRecord
 import com.example.data.SeedCatalog
+import com.example.data.LastUploadLogRecord
 import com.example.data.UiState
+import com.example.data.UploadCrashLogStore
 import com.example.data.UploadStepLog
 import com.example.data.UploadStepStatus
 import com.example.data.UserRecord
@@ -165,6 +167,21 @@ class AppViewModel(
 
     private val _uploadStepLog = MutableStateFlow(UploadStepLog.initialForAuth(currentUserId))
     val uploadStepLog: StateFlow<UploadStepLog> = _uploadStepLog.asStateFlow()
+
+    val lastPersistedUploadLog: StateFlow<LastUploadLogRecord> = UploadCrashLogStore.lastRecord
+
+    fun clearLastUploadLog(context: Context? = null) {
+        UploadCrashLogStore.clear(context)
+    }
+
+    private fun uploadStepTitle(stepNumber: Int): String = when (stepNumber) {
+        1 -> "User logged in?"
+        2 -> "Video file read?"
+        3 -> "Storage upload started?"
+        4 -> "Upload progress %"
+        5 -> "Firestore document created?"
+        else -> "Upload step $stepNumber"
+    }
 
     private val _videoTelemetry = MutableStateFlow(VideoPlaybackTelemetry())
     val videoTelemetry: StateFlow<VideoPlaybackTelemetry> = _videoTelemetry.asStateFlow()
@@ -777,9 +794,18 @@ class AppViewModel(
         )
     }
 
-    fun reportAuthLostDuringUpload() {
+    fun reportAuthLostDuringUpload(context: Context? = null) {
         val code = "ERROR_NOT_AUTHENTICATED"
         val msg = "Login first — authentication session ended during upload."
+        UploadCrashLogStore.saveStepSync(
+            context = context,
+            stepNumber = 1,
+            stepTitle = uploadStepTitle(1),
+            status = "FAIL",
+            detail = "NOT LOGGED IN",
+            errorCode = code,
+            errorMessage = msg,
+        )
         _uploadStepLog.value = _uploadStepLog.value.withStep(
             stepNumber = 1,
             status = UploadStepStatus.FAIL,
@@ -1036,24 +1062,29 @@ class AppViewModel(
         if (_uploadState.value is UploadState.Uploading) {
             return
         }
-        val firebaseUid = runCatching { com.google.firebase.Firebase.auth.currentUser?.uid }.getOrNull().orEmpty().trim()
+        val appContext = context?.applicationContext
+        // Persist synchronously BEFORE Step 1 check so any crash inside auth/upload leaves a disk record
+        UploadCrashLogStore.saveStepSync(
+            context = appContext,
+            stepNumber = 1,
+            stepTitle = uploadStepTitle(1),
+            status = "RUNNING",
+            detail = "Checking Firebase auth session…",
+        )
+        val firebaseUid = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.uid }.getOrNull().orEmpty().trim()
         val effectiveUid = firebaseUid.ifBlank { currentUserId.trim() }
-        if (effectiveUid.isBlank() || (currentUserId.isBlank() && firebaseUid.isBlank())) {
+        if (effectiveUid.isBlank() || firebaseUid.isBlank()) {
             val code = "ERROR_NOT_AUTHENTICATED"
             val msg = "Login first"
-            _uploadStepLog.value = UploadStepLog.initialForAuth(null)
-            _uploadState.value = UploadState.Error(
-                message = "Step 1 [$code]: $msg",
+            UploadCrashLogStore.saveStepSync(
+                context = appContext,
                 stepNumber = 1,
+                stepTitle = uploadStepTitle(1),
+                status = "FAIL",
+                detail = "NOT LOGGED IN",
                 errorCode = code,
+                errorMessage = msg,
             )
-            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
-            showToast(msg)
-            return
-        }
-        if (firebaseUid.isBlank()) {
-            val code = "ERROR_NOT_AUTHENTICATED"
-            val msg = "Login first"
             _uploadStepLog.value = UploadStepLog.initialForAuth(null)
             _uploadState.value = UploadState.Error(
                 message = "Step 1 [$code]: $msg",
@@ -1067,6 +1098,15 @@ class AppViewModel(
         if (!ownerControlConfig.value.videoUploadsEnabled && !isVerifiedOwner) {
             val code = "UPLOADS_PAUSED"
             val msg = "Video uploads are currently paused by the Owner."
+            UploadCrashLogStore.saveStepSync(
+                context = appContext,
+                stepNumber = 1,
+                stepTitle = uploadStepTitle(1),
+                status = "FAIL",
+                detail = msg,
+                errorCode = code,
+                errorMessage = msg,
+            )
             _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid)
             _uploadState.value = UploadState.Error(
                 message = "Policy [$code]: $msg",
@@ -1081,6 +1121,15 @@ class AppViewModel(
         if (videoUriHint.isBlank()) {
             val code = "NO_FILE_SELECTED"
             val msg = "No ${if (isPhoto) "photo" else "video"} selected. Pick a file from Gallery, Files, or Camera."
+            UploadCrashLogStore.saveStepSync(
+                context = appContext,
+                stepNumber = 2,
+                stepTitle = uploadStepTitle(2),
+                status = "FAIL",
+                detail = "No file selected",
+                errorCode = code,
+                errorMessage = msg,
+            )
             _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
                 stepNumber = 2,
                 status = UploadStepStatus.FAIL,
@@ -1097,30 +1146,16 @@ class AppViewModel(
             showToast(msg)
             return
         }
-        if (!isPhoto) {
-            val durErr = com.example.data.FirebaseStorageHelper.validateVideoDuration(durationSec)
-                .exceptionOrNull()?.localizedMessage
-            if (durErr != null) {
-                val code = "INVALID_DURATION"
-                _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
-                    stepNumber = 2,
-                    status = UploadStepStatus.FAIL,
-                    detail = durErr,
-                    errorCode = code,
-                    errorMessage = durErr,
-                )
-                _uploadState.value = UploadState.Error(
-                    message = "Step 2 [$code]: $durErr",
-                    stepNumber = 2,
-                    errorCode = code,
-                )
-                _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $durErr")
-                showToast(durErr)
-                return
-            }
-        }
+        // v17 bare-minimum upload: do NOT read or reject video duration via native retriever.
         val me = (currentUser.value as? UiState.Success)?.data
         val label = if (isPhoto) "photo" else "video"
+        UploadCrashLogStore.saveStepSync(
+            context = appContext,
+            stepNumber = 2,
+            stepTitle = uploadStepTitle(2),
+            status = "RUNNING",
+            detail = "Original $label selected (${MediaPickerHelper.formatFileSizeLabel(sizeBytes)}, ${mimeType.ifBlank { "unknown" }})",
+        )
         _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
             stepNumber = 2,
             status = UploadStepStatus.RUNNING,
@@ -1128,14 +1163,13 @@ class AppViewModel(
         )
         _uploadState.value = UploadState.Uploading(
             progress = 0f,
-            stage = "Step 1 OK · Checking $label file…",
+            stage = "Step 1 OK · Preparing direct $label upload…",
             bytesTransferred = 0L,
             totalBytes = sizeBytes.coerceAtLeast(0L),
         )
         _videoTelemetry.value = _videoTelemetry.value.copy(
             lastUploadStatus = "Uploading $label…",
         )
-        val appContext = context?.applicationContext
         viewModelScope.launch {
             try {
                 val res = repository.submitPendingVideo(
@@ -1151,7 +1185,7 @@ class AppViewModel(
                     mediaType = mediaType,
                     mimeType = mimeType,
                     sizeBytes = sizeBytes,
-                    durationSec = if (isPhoto) 0L else durationSec,
+                    durationSec = 0L,
                     musicId = musicId,
                     songTitle = songTitle,
                     singerName = singerName,
@@ -1161,7 +1195,7 @@ class AppViewModel(
                     },
                     fileName = fileName,
                     appContext = appContext,
-                    copyrightCheckEnabled = ownerControlConfig.value.copyrightCheckEnabled,
+                    copyrightCheckEnabled = false,
                     onTransferProgress = { progress, stage, sent, total ->
                         _uploadState.value = UploadState.Uploading(
                             progress = progress,
@@ -1171,6 +1205,15 @@ class AppViewModel(
                         )
                     },
                     onStepLogUpdate = { step, status, detail, errorCode, errorMessage ->
+                        UploadCrashLogStore.saveStepSync(
+                            context = appContext,
+                            stepNumber = step,
+                            stepTitle = uploadStepTitle(step),
+                            status = status.name,
+                            detail = detail,
+                            errorCode = errorCode,
+                            errorMessage = errorMessage,
+                        )
                         _uploadStepLog.value = _uploadStepLog.value.withStep(
                             stepNumber = step,
                             status = status,
@@ -1182,6 +1225,13 @@ class AppViewModel(
                 )
                 if (res.isSuccess) {
                     val outcome = res.getOrThrow()
+                    UploadCrashLogStore.saveStepSync(
+                        context = appContext,
+                        stepNumber = 5,
+                        stepTitle = uploadStepTitle(5),
+                        status = "PASS",
+                        detail = "Document ID: ${outcome.videoId}",
+                    )
                     _selectedMusicForUpload.value = null
                     _uploadState.value = UploadState.Success(
                         videoId = outcome.videoId,
@@ -1214,6 +1264,15 @@ class AppViewModel(
                     val currentLog = _uploadStepLog.value
                     val code = currentLog.errorCode.ifBlank { extractUploadErrorCode(thrown) }
                     val failStep = currentLog.failedStep ?: 3
+                    UploadCrashLogStore.saveStepSync(
+                        context = appContext,
+                        stepNumber = failStep,
+                        stepTitle = uploadStepTitle(failStep),
+                        status = "FAIL",
+                        detail = err,
+                        errorCode = code,
+                        errorMessage = err,
+                    )
                     if (currentLog.failedStep == null) {
                         _uploadStepLog.value = currentLog.withStep(
                             stepNumber = failStep,
@@ -1241,6 +1300,15 @@ class AppViewModel(
                 val code = extractUploadErrorCode(t)
                 val currentLog = _uploadStepLog.value
                 val failStep = currentLog.failedStep ?: 3
+                UploadCrashLogStore.saveStepSync(
+                    context = appContext,
+                    stepNumber = failStep,
+                    stepTitle = uploadStepTitle(failStep),
+                    status = "FAIL",
+                    detail = err,
+                    errorCode = code,
+                    errorMessage = err,
+                )
                 if (currentLog.failedStep == null) {
                     _uploadStepLog.value = currentLog.withStep(
                         stepNumber = failStep,

@@ -298,6 +298,8 @@ object FirebaseStorageHelper {
         context: Context? = null,
         sizeBytes: Long = 0L,
         onTransferProgress: (fraction: Float, bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
+        directAsIs: Boolean = false,
+        onBeforeStorageCall: ((String) -> Unit)? = null,
     ): Result<StorageUploadResult> {
         var tempUploadFile: File? = null
         var activeStream: InputStream? = null
@@ -317,7 +319,7 @@ object FirebaseStorageHelper {
             var uploadUri = uri
             var knownTotalBytes = sizeBytes.coerceAtLeast(0L)
 
-            if (context != null) {
+            if (!directAsIs && context != null) {
                 val appCtx = context.applicationContext
                 withContext(Dispatchers.IO) {
                     MediaPickerHelper.isUriReadable(appCtx, uri)
@@ -345,9 +347,6 @@ object FirebaseStorageHelper {
                     }
                 }
 
-                // For transient content:// URIs (e.g. Android 13-15 Photo Picker videos), copy via
-                // a constant 64 KB buffer to a seekable local temp file so putFile never drops
-                // permission mid-upload and always reports accurate byte progress.
                 if (tempUploadFile == null && trimmedUri.lowercase().startsWith("content://")) {
                     val ext = storagePath.substringAfterLast('.', "mp4").take(10)
                     val maxCap = when {
@@ -384,6 +383,7 @@ object FirebaseStorageHelper {
                 }
             }
 
+            runCatching { onBeforeStorageCall?.invoke("Calling Firebase.storage.reference.child($storagePath).putFile(...)") }
             val storageRef = Firebase.storage.reference.child(storagePath)
             val metadata = StorageMetadata.Builder()
                 .setContentType(effectiveContentType)
@@ -404,6 +404,7 @@ object FirebaseStorageHelper {
             } catch (putFileErr: Throwable) {
                 if (putFileErr is CancellationException) throw putFileErr
                 if (context != null && shouldFallbackToStream(putFileErr)) {
+                    runCatching { onBeforeStorageCall?.invoke("putFile fallback -> putStream($storagePath)") }
                     val appCtx = context.applicationContext
                     val stream = withContext(Dispatchers.IO) {
                         if (uploadUri.scheme.equals("file", ignoreCase = true) && !uploadUri.path.isNullOrBlank()) {
@@ -429,6 +430,7 @@ object FirebaseStorageHelper {
                 }
             }
 
+            runCatching { onBeforeStorageCall?.invoke("Fetching downloadUrl for $storagePath") }
             val downloadUrl = storageRef.downloadUrl.await().toString()
             runCatching { onProgress(1f) }
             runCatching { onTransferProgress(1f, knownTotalBytes, knownTotalBytes) }

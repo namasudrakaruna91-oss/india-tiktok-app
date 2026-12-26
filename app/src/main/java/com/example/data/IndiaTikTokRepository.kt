@@ -386,7 +386,6 @@ class IndiaTikTokRepository(
         }
         emitStep(1, UploadStepStatus.PASS, "UID: $uid", "", "")
 
-        var tempVideoFile: File? = null
         var docIdForError = ""
         return try {
             currentStepNumber = 2
@@ -408,9 +407,7 @@ class IndiaTikTokRepository(
             }
             val cleanCaption = caption.trim().take(500)
             require(cleanCaption.isNotEmpty()) { "Caption is required." }
-            if (!isPhoto) {
-                FirebaseStorageHelper.validateVideoDuration(durationSec).getOrThrow()
-            }
+            // v17 bare-minimum upload: do NOT read or validate native video duration/metadata.
             val tags = hashtagsInput.split(Regex("[\\s,#]+"))
                 .map { it.trim().lowercase().take(32) }
                 .filter { it.isNotEmpty() }
@@ -427,7 +424,6 @@ class IndiaTikTokRepository(
                 trimmedUriHint.isBlank() -> "No file selected; saved metadata only (NOT uploaded to cloud)."
                 else -> "Local file NOT synced to cloud yet."
             }
-            var localSourceForFingerprint = trimmedUriHint
 
             if (FirebaseStorageHelper.isLocalUploadableUri(trimmedUriHint)) {
                 // Pre-check size & MIME locally before sending bytes to protect free-tier quota
@@ -447,55 +443,14 @@ class IndiaTikTokRepository(
                     FirebaseStorageHelper.buildUserVideoPath(uid, docRef.id, ext)
                 }
                 val label = if (isPhoto) "photo" else "video"
-                var uploadSourceUri = trimmedUriHint
-                var effectiveSizeBytes = sizeBytes.coerceAtLeast(0L)
+                val effectiveSizeBytes = sizeBytes.coerceAtLeast(0L)
 
-                // Copy Gallery/SAF content:// video once via 64 KB buffer so Android 13-15 URI
-                // grants never expire mid-upload and we reuse the file for upload + fingerprint.
-                if (!isPhoto && appContext != null && trimmedUriHint.lowercase().startsWith("content://")) {
-                    currentStepNumber = 2
-                    currentStage = "Step 2 (Reading video file)"
-                    reportProgress(null, "Step 2: Reading selected $label from device…", 0L, effectiveSizeBytes)
-                    val copied = withContext(Dispatchers.IO) {
-                        MediaPickerHelper.copyUriToTempFile(
-                            context = appContext.applicationContext,
-                            uri = Uri.parse(trimmedUriHint),
-                            extension = ext,
-                            maxBytes = FirebaseStorageHelper.MAX_VIDEO_BYTES,
-                            onBytesCopied = { copiedBytes ->
-                                reportProgress(
-                                    null,
-                                    "Step 2: Reading $label… ${MediaPickerHelper.formatBytesProgress(copiedBytes, effectiveSizeBytes)}",
-                                    copiedBytes,
-                                    effectiveSizeBytes,
-                                )
-                            },
-                        )
-                    }
-                    if (copied.isFailure) {
-                        val copyErr = copied.exceptionOrNull()
-                            ?: IllegalStateException("Unable to read selected $label from Gallery.")
-                        val code = extractUploadErrorCode(copyErr)
-                        val msg = MediaPickerHelper.formatUploadThrowable(copyErr, "Failed to read selected $label from Gallery.")
-                        emitStep(2, UploadStepStatus.FAIL, "Failed: $msg", code, msg)
-                        return Result.failure(IllegalStateException("Step 2 [$code]: $msg", copyErr))
-                    }
-                    val file = copied.getOrThrow()
-                    if (file.length() <= 0L) {
-                        file.delete()
-                        val msg = "Selected $label is empty (0 bytes). Pick a valid file and try again."
-                        emitStep(2, UploadStepStatus.FAIL, "0 bytes", "EMPTY_FILE", msg)
-                        return Result.failure(IllegalStateException("Step 2 [EMPTY_FILE]: $msg"))
-                    }
-                    tempVideoFile = file
-                    uploadSourceUri = Uri.fromFile(file).toString()
-                    localSourceForFingerprint = uploadSourceUri
-                    effectiveSizeBytes = file.length()
-                }
+                // v17 bare-minimum upload: NO temp copy, NO compression, NO thumbnail generation, NO native retriever.
+                // Upload the original picked URI directly to Firebase Storage as-is.
                 emitStep(
                     2,
                     UploadStepStatus.PASS,
-                    "${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)} · $resolvedMime",
+                    "${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)} · $resolvedMime (direct URI, no copy/compress)",
                     "",
                     "",
                 )
@@ -503,16 +458,20 @@ class IndiaTikTokRepository(
                 // Step 3: Real Firebase Storage upload start — NO simulated percentage offset.
                 currentStepNumber = 3
                 currentStage = "Step 3 (Storage upload start)"
-                emitStep(3, UploadStepStatus.RUNNING, "Path: $targetPath", "", "")
+                emitStep(3, UploadStepStatus.RUNNING, "Starting direct upload: $targetPath", "", "")
                 emitStep(4, UploadStepStatus.RUNNING, "0%", "", "")
-                reportProgress(0f, "Step 3: Starting upload to $targetPath…", 0L, effectiveSizeBytes)
+                reportProgress(0f, "Step 3: Starting direct upload to $targetPath…", 0L, effectiveSizeBytes)
                 var receivedTransferBytes = false
                 val uploadRes = FirebaseStorageHelper.uploadLocalUri(
-                    localUriString = uploadSourceUri,
+                    localUriString = trimmedUriHint,
                     storagePath = targetPath,
                     contentType = resolvedMime,
                     context = appContext,
                     sizeBytes = effectiveSizeBytes,
+                    directAsIs = true,
+                    onBeforeStorageCall = { detail ->
+                        emitStep(3, UploadStepStatus.RUNNING, detail, "", "")
+                    },
                     onTransferProgress = { fraction, sent, total ->
                         if (sent > 0L) {
                             if (!receivedTransferBytes) {
@@ -584,130 +543,23 @@ class IndiaTikTokRepository(
                 emitStep(4, UploadStepStatus.PASS, "100% (remote)", "", "")
             }
 
-            // Internal-only stolen-video copyright check (fail-open: never crashes or hangs upload)
-            var fingerprint = VideoFingerprint(durationSec = if (isPhoto) 0L else durationSec)
-            var copyrightClaimId = ""
-            var copyrightStatus = "clear"
-            var copyrightOriginalVideoId = ""
-            var copyrightOriginalUserId = ""
-            var copyrightMessage = ""
-
-            if (copyrightCheckEnabled && !isPhoto && FirebaseStorageHelper.isLocalUploadableUri(localSourceForFingerprint)) {
-                try {
-                    reportProgress(1f, "Storage upload 100% · Checking video originality…", 0L, 0L)
-                    fingerprint = VideoFingerprintHelper.extractFingerprintSafely(
-                        context = appContext,
-                        uriString = localSourceForFingerprint,
-                        fallbackDurationSec = durationSec,
-                    )
-                    if (fingerprint.isUsableForMatching) {
-                        val candidates = try {
-                            db.collection("Videos")
-                                .whereEqualTo("status", "approved")
-                                .whereEqualTo("audioHash", fingerprint.audioHash)
-                                .get()
-                                .await()
-                                .toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        } catch (queryErr: Throwable) {
-                            // Fail-open if composite index is absent or query fails
-                            android.util.Log.w("CopyrightCheck", "AudioHash query skipped: ${queryErr.message}")
-                            emptyList()
-                        }
-                        val earliestMatch = candidates
-                            .filter { it.id != docRef.id && it.userId.isNotBlank() && it.userId != uid }
-                            .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
-                            .mapNotNull { existing ->
-                                val existingFp = VideoFingerprint(
-                                    frameHashes = existing.frameHashes,
-                                    durationSec = existing.durationSec,
-                                    audioHash = existing.audioHash,
-                                )
-                                val matchRes = VideoFingerprintHelper.compareFingerprints(
-                                    candidate = fingerprint,
-                                    existing = existingFp,
-                                    candidateUserId = uid,
-                                    existingUserId = existing.userId,
-                                )
-                                if (matchRes.isMatch) existing to matchRes else null
-                            }
-                            .firstOrNull()
-
-                        if (earliestMatch != null) {
-                            val (orig, matchRes) = earliestMatch
-                            val claimRef = db.collection("CopyrightClaims").document()
-                            copyrightClaimId = claimRef.id
-                            copyrightStatus = "under_review"
-                            copyrightOriginalVideoId = orig.id
-                            copyrightOriginalUserId = orig.userId
-                            copyrightMessage =
-                                "Copyright Claim - Under Review: This video closely matches an earlier video by @${orig.creatorUsername.ifBlank { "creator" }} " +
-                                    "(${matchRes.frameSimilarityPct}% visual match, matching audio and duration). It is NOT public while under review."
-
-                            try {
-                                claimRef.set(
-                                    mapOf(
-                                        "originalVideoId" to orig.id.take(128),
-                                        "originalUserId" to orig.userId.take(128),
-                                        "originalCreatorUsername" to orig.creatorUsername.take(40),
-                                        "originalCaption" to orig.caption.take(500),
-                                        "originalDurationSec" to orig.durationSec.coerceIn(0L, 600L),
-                                        "duplicateVideoId" to docRef.id.take(128),
-                                        "duplicateUserId" to uid.take(128),
-                                        "duplicateCreatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
-                                        "duplicateCaption" to cleanCaption,
-                                        "duplicateDurationSec" to fingerprint.durationSec.coerceIn(0L, 600L),
-                                        "frameSimilarityPct" to matchRes.frameSimilarityPct,
-                                        "audioMatched" to matchRes.audioMatched,
-                                        "durationMatched" to matchRes.durationMatched,
-                                        "status" to "under_review",
-                                        "appealMessage" to "",
-                                        "ownerDecisionNote" to "",
-                                        "reviewedByUid" to "",
-                                        "createdAt" to FieldValue.serverTimestamp(),
-                                        "updatedAt" to FieldValue.serverTimestamp(),
-                                    )
-                                ).await()
-                                // Notify the original creator about the duplicate upload claim
-                                try {
-                                    db.collection("Notifications").document().set(
-                                        mapOf(
-                                            "userId" to orig.userId.take(128),
-                                            "title" to "Copyright Claim - Under Review",
-                                            "message" to "@${creatorUsername.ifBlank { "creator" }} uploaded a video matching your video \"${orig.caption.take(80)}\" (${matchRes.frameSimilarityPct}% match). Open Profile -> Copyright for details.",
-                                            "category" to "copyright_claim",
-                                            "read" to false,
-                                            "createdAt" to FieldValue.serverTimestamp(),
-                                        )
-                                    ).await()
-                                } catch (notifErr: Throwable) {
-                                    android.util.Log.w("CopyrightCheck", "Original creator notification skipped: ${notifErr.message}")
-                                }
-                            } catch (claimErr: Throwable) {
-                                // Fail-open: never block/crash the upload if claim creation fails
-                                android.util.Log.w("CopyrightCheck", "Claim record creation failed: ${claimErr.message}")
-                                copyrightClaimId = ""
-                                copyrightStatus = "clear"
-                                copyrightOriginalVideoId = ""
-                                copyrightOriginalUserId = ""
-                                copyrightMessage = ""
-                            }
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (fpErr: Throwable) {
-                    android.util.Log.w("CopyrightCheck", "Copyright check failed safely (upload allowed): ${fpErr.message}")
-                }
+            // v17 bare-minimum upload: native video metadata/frame/audio fingerprinting
+            // (MediaMetadataRetriever, MediaExtractor, Bitmap.createScaledBitmap) is disabled during upload.
+            // Plain colored placeholder is rendered via posterKey; thumbnailUrl stays empty for videos.
+            val copyrightClaimId = ""
+            val copyrightStatus = "clear"
+            val copyrightOriginalVideoId = ""
+            val copyrightOriginalUserId = ""
+            val copyrightMessage = ""
+            if (!isPhoto) {
+                finalThumbnailUrl = ""
             }
 
             currentStepNumber = 5
             currentStage = "Step 5 (Firestore document save)"
             emitStep(5, UploadStepStatus.RUNNING, "Creating Videos/${docRef.id}…", "", "")
             reportProgress(1f, "Step 5: Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…", 0L, 0L)
-            val effectiveDuration = if (isPhoto) 0L else {
-                (if (fingerprint.durationSec > 0L) fingerprint.durationSec else durationSec)
-                    .coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
-            }
+            val effectiveDuration = 0L
             val cleanPreviewUrl = musicPreviewUrl.trim().take(1000)
             val payload = mapOf(
                 "userId" to uid,
@@ -736,8 +588,8 @@ class IndiaTikTokRepository(
                 "savesCount" to 0L,
                 "sharesCount" to 0L,
                 "licenseVerified" to true,
-                "frameHashes" to fingerprint.frameHashes.take(10),
-                "audioHash" to fingerprint.audioHash.take(128),
+                "frameHashes" to emptyList<String>(),
+                "audioHash" to "",
                 "copyrightStatus" to copyrightStatus,
                 "copyrightClaimId" to copyrightClaimId.take(128),
                 "copyrightOriginalVideoId" to copyrightOriginalVideoId.take(128),
@@ -799,11 +651,6 @@ class IndiaTikTokRepository(
             emitStep(currentStepNumber, UploadStepStatus.FAIL, errDetail, code, errDetail)
             val taggedMsg = if (errDetail.startsWith("Step ")) errDetail else "Step $currentStepNumber [$code]: $errDetail"
             Result.failure(IllegalStateException(taggedMsg, t))
-        } finally {
-            try {
-                tempVideoFile?.delete()
-            } catch (_: Throwable) {
-            }
         }
     }
 

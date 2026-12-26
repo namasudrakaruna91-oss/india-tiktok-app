@@ -7,6 +7,7 @@ import com.example.data.FirebaseStorageHelper
 import com.example.data.ItunesHttpResponse
 import com.example.data.ItunesMusicSearchService
 import com.example.data.MusicSearchUiState
+import com.example.data.UploadCrashLogStore
 import com.example.data.UploadStepLog
 import com.example.data.UploadStepStatus
 import com.example.data.VideoRecord
@@ -248,16 +249,30 @@ class KabrazoV15UpdateTest {
         assertTrue(downloaderKt.contains("kabrazo_\${safeName}"))
         assertEquals("https://indiatiktok.app/watch?id=vid1", MediaDownloader.buildShareUrl("vid1"))
 
-        // 4. ProfileScreen displays visible v16 badge & UploadVideoScreen has 5-step log & Login first
+        // 4. ProfileScreen displays visible v17 badge & persisted crash log card; UploadVideoScreen disables native duration read
         val socialKt = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
         assertTrue(socialKt.contains("profile_version_badge"))
-        assertTrue(socialKt.contains("text = \"v16\""))
+        assertTrue(socialKt.contains("text = \"v17\""))
+        assertTrue(socialKt.contains("profile_last_upload_log_card"))
+        assertTrue(socialKt.contains("clear_last_upload_log_button"))
+        assertFalse(socialKt.contains("readDuration = !currentPhotoMode"))
+        assertTrue(socialKt.contains("readDuration = false"))
         assertTrue(socialKt.contains("#kabrazo #mumbai"))
         assertFalse(socialKt.contains("#indiatiktok #mumbai"))
         assertTrue(socialKt.contains("upload_step_log_card"))
         assertTrue(socialKt.contains("upload_login_first_banner"))
         assertTrue(socialKt.contains("Stayed on Upload Screen"))
         assertTrue(socialKt.contains("canNavigateHomeAfterUpload"))
+
+        // 4b. Repository submitPendingVideo uses directAsIs=true with NO copyUriToTempFile or native fingerprinting
+        val repoKt = File(root, "app/src/main/java/com/example/data/IndiaTikTokRepository.kt").readText()
+        val submitBlock = repoKt.substringAfter("suspend fun submitPendingVideo(")
+            .substringBefore("suspend fun deleteMyUploadedMedia(")
+        assertTrue(submitBlock.contains("directAsIs = true"))
+        assertTrue(submitBlock.contains("onBeforeStorageCall"))
+        assertFalse(submitBlock.contains("extractFingerprintSafely"))
+        assertFalse(submitBlock.contains("copyUriToTempFile"))
+        assertFalse(submitBlock.contains("validateVideoDuration"))
 
         // 5. IndiaTikTokApp guards AuthStateListener during active upload and gates Home redirect
         val appKt = File(root, "app/src/main/java/com/example/ui/IndiaTikTokApp.kt").readText()
@@ -340,5 +355,41 @@ class KabrazoV15UpdateTest {
 
         val step3Failed = fullPassLog.withStep(3, UploadStepStatus.FAIL, "Denied", "STORAGE_-13021", "Permission denied")
         assertFalse(canNavigateHomeAfterUpload(fullSuccess, step3Failed))
+    }
+
+    @Test
+    fun `UploadCrashLogStore persists step and error synchronously and clears cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        UploadCrashLogStore.clear(context)
+        assertFalse(UploadCrashLogStore.getLastRecord(context).hasEntry)
+
+        UploadCrashLogStore.saveStepSync(
+            context = context,
+            stepNumber = 3,
+            stepTitle = "Storage upload started?",
+            status = "CRASH",
+            detail = "Path: videos/uid1/vid1.mp4",
+            errorCode = "STORAGE_-13021",
+            errorMessage = "Simulated crash before transfer",
+        )
+
+        // Read directly from SharedPreferences to verify synchronous disk commit()
+        val prefs = context.getSharedPreferences(UploadCrashLogStore.PREFS_NAME, Context.MODE_PRIVATE)
+        assertEquals(3, prefs.getInt("last_upload_step_number", -1))
+        assertEquals("CRASH", prefs.getString("last_upload_status", ""))
+        assertEquals("STORAGE_-13021", prefs.getString("last_upload_error_code", ""))
+
+        val restored = UploadCrashLogStore.getLastRecord(context)
+        assertTrue(restored.hasEntry)
+        assertEquals(3, restored.stepNumber)
+        assertEquals("Storage upload started?", restored.stepTitle)
+        assertEquals("CRASH", restored.status)
+        assertEquals("Path: videos/uid1/vid1.mp4", restored.detail)
+        assertEquals("STORAGE_-13021", restored.errorCode)
+        assertEquals("Simulated crash before transfer", restored.errorMessage)
+        assertTrue(restored.timestampMs > 0L)
+
+        UploadCrashLogStore.clear(context)
+        assertFalse(UploadCrashLogStore.getLastRecord(context).hasEntry)
     }
 }
