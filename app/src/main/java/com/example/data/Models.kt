@@ -57,6 +57,8 @@ data class VideoRecord(
     val creatorDisplayName: String = "",
     val caption: String = "",
     val videoUrl: String = "",
+    val secure_url: String = "",
+    val public_id: String = "",
     val thumbnailUrl: String = "",
     val storagePath: String = "",
     val storageSynced: Boolean = false,

@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import com.example.ui.util.MediaPickerHelper
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.storage.StorageException
 import com.google.firebase.storage.StorageMetadata
 import com.google.firebase.storage.storage
@@ -50,11 +51,12 @@ data class AvatarUploadOutcome(
  */
 object FirebaseStorageHelper {
     private const val TAG = "IndiaTikTokStorage"
-    const val MAX_VIDEO_BYTES: Long = 100L * 1024L * 1024L // 100 MB
-    const val MAX_VIDEO_DURATION_SEC: Long = 60L           // 60 seconds max per video upload
+    const val MAX_VIDEO_BYTES: Long = 500L * 1024L * 1024L // 500 MB
+    const val MAX_VIDEO_DURATION_SEC: Long = 180L          // 3 minutes (180 seconds) max per video upload
     const val MAX_AUDIO_BYTES: Long = 20L * 1024L * 1024L  // 20 MB
     const val MAX_IMAGE_BYTES: Long = 10L * 1024L * 1024L  // 10 MB
     const val MAX_AVATAR_BYTES: Long = 5L * 1024L * 1024L  // 5 MB
+    const val VIDEO_ONLY_MESSAGE: String = "Sirf video upload hoga"
     const val FREE_TIER_NOTICE: String =
         "100% free to upload — no fees, subscriptions, or paid plans. " +
             "Firebase Storage has real usage & bandwidth limits (not unlimited); no automatic charges occur."
@@ -186,10 +188,17 @@ object FirebaseStorageHelper {
         val ext = com.example.ui.util.MediaPickerHelper.extractExtension(fileName)
         val isVideo = effective.startsWith("video/") || ext in com.example.ui.util.MediaPickerHelper.VIDEO_EXTENSIONS
         val isImage = effective.startsWith("image/") || ext in com.example.ui.util.MediaPickerHelper.PHOTO_EXTENSIONS
+        if (!isAvatar && isImage) {
+            return Result.failure(IllegalArgumentException(VIDEO_ONLY_MESSAGE))
+        }
         if (!isVideo && !isImage) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Unsupported media format: ${mimeType.ifBlank { fileName.ifBlank { "unknown" } }}. Pick a photo (JPG/PNG/WEBP/GIF/HEIC) or video (MP4/MOV/WEBM/3GP/MKV)."
+                    if (isAvatar) {
+                        "Profile photo must be an image (JPG, PNG, WEBP, or HEIC)."
+                    } else {
+                        "$VIDEO_ONLY_MESSAGE (unsupported format: ${mimeType.ifBlank { fileName.ifBlank { "unknown" } }})"
+                    }
                 )
             )
         }
@@ -218,7 +227,7 @@ object FirebaseStorageHelper {
         if (durationSec > MAX_VIDEO_DURATION_SEC) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Video is too long (${durationSec}s). Maximum allowed video length is $MAX_VIDEO_DURATION_SEC seconds."
+                    "Video is too long (${durationSec}s). Maximum allowed video length is 3 minutes ($MAX_VIDEO_DURATION_SEC seconds)."
                 )
             )
         }
@@ -264,6 +273,14 @@ object FirebaseStorageHelper {
                 "Selected file could not be opened or was moved/deleted. Pick the file again."
             isQuotaOrBandwidthError(rawMsg) ->
                 "Free storage or bandwidth limit reached. No charges were made and paid billing is OFF. Try a smaller file or wait for the quota to reset."
+            error is ChunkedUploadHttpException && error.httpCode == 403 ->
+                "Permission denied by Firebase Storage rules (HTTP 403: ${error.serverMessage}). Check that storage.rules allows up to 500 MB (524288000 bytes) under /videos/{userId}/{fileName}."
+            error is ChunkedUploadHttpException && error.httpCode == 401 ->
+                "Sign in with Google before uploading media to Firebase Storage (HTTP 401: ${error.serverMessage})."
+            error is ChunkedUploadHttpException && error.httpCode == 404 ->
+                "Firebase Storage bucket not found (HTTP 404: ${error.serverMessage}). Verify Storage is enabled in Firebase Console."
+            error is ChunkedUploadHttpException ->
+                "Firebase Storage (HTTP ${error.httpCode}): ${error.serverMessage}"
             storageEx != null -> {
                 val detail = rawMsg.ifBlank { "Storage error code ${storageEx.errorCode}" }
                 "Firebase Storage (${storageEx.errorCode}$httpCode): $detail"
@@ -380,6 +397,72 @@ object FirebaseStorageHelper {
                 val localPath = uploadUri.path
                 if (!localPath.isNullOrBlank()) {
                     knownTotalBytes = File(localPath).takeIf { it.exists() }?.length() ?: 0L
+                }
+            }
+
+            // v18: For direct video uploads, use constant-memory 512 KiB resumable chunked upload
+            // so 100+ MB videos never load fully into RAM or convert to base64/blob.
+            if (directAsIs && context != null && effectiveContentType.lowercase().startsWith("video/")) {
+                val appCtx = context.applicationContext
+                if (knownTotalBytes <= 0L) {
+                    runCatching {
+                        appCtx.contentResolver.openAssetFileDescriptor(uploadUri, "r")?.use { afd ->
+                            if (afd.length > 0L) knownTotalBytes = afd.length
+                        }
+                    }
+                }
+                val idToken = try {
+                    FirebaseAuth.getInstance().currentUser?.getIdToken(false)?.await()?.token.orEmpty()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    return Result.failure(IllegalStateException("NOT LOGGED IN — Login first (${t.message})", t))
+                }
+                if (idToken.isBlank()) {
+                    return Result.failure(IllegalStateException("NOT LOGGED IN — Login first"))
+                }
+                val bucket = Firebase.storage.reference.bucket
+                val chunkReq = ChunkedUploadRequest(
+                    bucket = bucket,
+                    storagePath = storagePath,
+                    contentType = effectiveContentType,
+                    idToken = idToken,
+                    totalBytes = knownTotalBytes,
+                    chunkSizeBytes = ChunkedResumableUploader.DEFAULT_CHUNK_SIZE_BYTES,
+                )
+                val chunkRes = ChunkedResumableUploader.uploadStream(
+                    request = chunkReq,
+                    openStream = {
+                        val s = if (uploadUri.scheme.equals("file", ignoreCase = true) && !uploadUri.path.isNullOrBlank()) {
+                            java.io.FileInputStream(File(uploadUri.path!!))
+                        } else {
+                            appCtx.contentResolver.openInputStream(uploadUri)
+                        }
+                        s ?: throw FileNotFoundException("Unable to open selected video stream from device storage.")
+                    },
+                    onBeforeCall = onBeforeStorageCall,
+                    onProgress = { fraction, sent, total ->
+                        runCatching { onProgress(fraction) }
+                        runCatching { onTransferProgress(fraction, sent, total) }
+                    },
+                )
+                if (chunkRes.isSuccess) {
+                    val res = chunkRes.getOrThrow()
+                    val finalUrl = res.downloadUrl.ifBlank {
+                        runCatching { onBeforeStorageCall?.invoke("Fetching downloadUrl for $storagePath") }
+                        Firebase.storage.reference.child(storagePath).downloadUrl.await().toString()
+                    }
+                    runCatching { onProgress(1f) }
+                    runCatching { onTransferProgress(1f, knownTotalBytes, knownTotalBytes) }
+                    return Result.success(StorageUploadResult(storagePath = storagePath, downloadUrl = finalUrl))
+                } else {
+                    val err = chunkRes.exceptionOrNull() ?: IOException("Resumable chunked upload failed.")
+                    return Result.failure(
+                        IllegalStateException(
+                            "${mapStorageError(err)} [path=$storagePath, mime=$effectiveContentType, bytes=$knownTotalBytes]",
+                            err,
+                        )
+                    )
                 }
             }
 

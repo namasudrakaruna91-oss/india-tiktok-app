@@ -35,7 +35,7 @@ service firebase.storage {
     function isValidVideoUpload() {
       return request.resource != null
         && request.resource.size > 0
-        && request.resource.size <= 104857600 // 100 MB max (protects free-tier usage limits)
+        && request.resource.size <= 524288000 // 500 MB max (was 100 MB / 104857600)
         && request.resource.contentType.matches('video/.*');
     }
 

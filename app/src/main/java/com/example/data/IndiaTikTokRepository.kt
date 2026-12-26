@@ -393,11 +393,23 @@ class IndiaTikTokRepository(
             emitStep(2, UploadStepStatus.RUNNING, "Checking selected file…", "", "")
             val docRef = db.collection("Videos").document()
             docIdForError = docRef.id
-            val isPhoto = mediaType.equals("photo", ignoreCase = true)
-            val cleanMediaType = if (isPhoto) "photo" else "video"
-            val fallbackMime = if (isPhoto) "image/jpeg" else "video/mp4"
+            val isPhotoRequest = mediaType.equals("photo", ignoreCase = true) ||
+                MediaPickerHelper.isSupportedPhoto(mimeType, fileName)
+            if (isPhotoRequest) {
+                val msg = FirebaseStorageHelper.VIDEO_ONLY_MESSAGE
+                emitStep(2, UploadStepStatus.FAIL, msg, "VIDEO_ONLY", msg)
+                return Result.failure(IllegalArgumentException(msg))
+            }
+            val cleanMediaType = "video"
+            val fallbackMime = "video/mp4"
             val resolvedMime = MediaPickerHelper.resolveEffectiveMime(mimeType, fileName, fallbackMime)
                 .ifBlank { fallbackMime }
+            if (resolvedMime.lowercase().startsWith("image/")) {
+                val msg = FirebaseStorageHelper.VIDEO_ONLY_MESSAGE
+                emitStep(2, UploadStepStatus.FAIL, msg, "VIDEO_ONLY", msg)
+                return Result.failure(IllegalArgumentException(msg))
+            }
+            val isPhoto = false
             val reportProgress: (Float?, String, Long, Long) -> Unit = { pct, stage, sent, total ->
                 if (onTransferProgress != null) {
                     onTransferProgress(pct, stage, sent, total)
@@ -415,38 +427,31 @@ class IndiaTikTokRepository(
                 .take(10)
 
             val trimmedUriHint = videoUriHint.trim()
-            var finalVideoUrl = if (isPhoto) "" else trimmedUriHint
-            var finalThumbnailUrl = if (isPhoto) trimmedUriHint else ""
+            var finalVideoUrl = trimmedUriHint
+            var finalSecureUrl = if (FirebaseStorageHelper.isRemoteHttpsUrl(trimmedUriHint)) trimmedUriHint else ""
+            var finalPublicId = ""
+            var finalThumbnailUrl = ""
             var storagePath = ""
             var storageSynced = FirebaseStorageHelper.isRemoteHttpsUrl(trimmedUriHint)
             var storageNote = when {
-                storageSynced -> "Remote HTTPS ${if (isPhoto) "photo" else "video"} URL linked."
+                storageSynced -> "Remote HTTPS video URL linked."
                 trimmedUriHint.isBlank() -> "No file selected; saved metadata only (NOT uploaded to cloud)."
                 else -> "Local file NOT synced to cloud yet."
             }
 
             if (FirebaseStorageHelper.isLocalUploadableUri(trimmedUriHint)) {
-                // Pre-check size & MIME locally before sending bytes to protect free-tier quota
+                // Pre-check size & MIME locally before sending bytes
                 FirebaseStorageHelper.validateUploadSizeAndMime(
                     mimeType = resolvedMime,
                     sizeBytes = sizeBytes,
+                    isAvatar = false,
                     fileName = fileName,
                 ).getOrThrow()
-                val ext = FirebaseStorageHelper.inferExtensionFromMime(
-                    mimeType = resolvedMime,
-                    isVideo = !isPhoto,
-                    fileName = fileName,
-                )
-                val targetPath = if (isPhoto) {
-                    FirebaseStorageHelper.buildUserImagePath(uid, docRef.id, ext)
-                } else {
-                    FirebaseStorageHelper.buildUserVideoPath(uid, docRef.id, ext)
-                }
-                val label = if (isPhoto) "photo" else "video"
+                val label = "video"
                 val effectiveSizeBytes = sizeBytes.coerceAtLeast(0L)
 
-                // v17 bare-minimum upload: NO temp copy, NO compression, NO thumbnail generation, NO native retriever.
-                // Upload the original picked URI directly to Firebase Storage as-is.
+                // Bare-minimum upload: NO temp copy, NO compression, NO thumbnail generation, NO native retriever.
+                // Stream the original picked URI directly to Cloudinary (unsigned chunked upload) as-is.
                 emitStep(
                     2,
                     UploadStepStatus.PASS,
@@ -455,28 +460,28 @@ class IndiaTikTokRepository(
                     "",
                 )
 
-                // Step 3: Real Firebase Storage upload start — NO simulated percentage offset.
+                // Step 3: Cloudinary unsigned chunked multipart upload — NO API secret in app.
                 currentStepNumber = 3
-                currentStage = "Step 3 (Storage upload start)"
-                emitStep(3, UploadStepStatus.RUNNING, "Starting direct upload: $targetPath", "", "")
+                currentStage = "Step 3 (Cloudinary upload start)"
+                val cloudinaryDesc = "POST ${CloudinaryVideoUploader.UPLOAD_ENDPOINT} (preset: ${CloudinaryVideoUploader.UPLOAD_PRESET})"
+                emitStep(3, UploadStepStatus.RUNNING, cloudinaryDesc, "", "")
                 emitStep(4, UploadStepStatus.RUNNING, "0%", "", "")
-                reportProgress(0f, "Step 3: Starting direct upload to $targetPath…", 0L, effectiveSizeBytes)
+                reportProgress(0f, "Step 3: Starting Cloudinary video upload…", 0L, effectiveSizeBytes)
                 var receivedTransferBytes = false
-                val uploadRes = FirebaseStorageHelper.uploadLocalUri(
-                    localUriString = trimmedUriHint,
-                    storagePath = targetPath,
-                    contentType = resolvedMime,
+                val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
                     context = appContext,
+                    localUriString = trimmedUriHint,
+                    mimeType = resolvedMime,
+                    fileName = fileName,
                     sizeBytes = effectiveSizeBytes,
-                    directAsIs = true,
-                    onBeforeStorageCall = { detail ->
+                    onBeforeCall = { detail ->
                         emitStep(3, UploadStepStatus.RUNNING, detail, "", "")
                     },
-                    onTransferProgress = { fraction, sent, total ->
+                    onProgress = { fraction, sent, total ->
                         if (sent > 0L) {
                             if (!receivedTransferBytes) {
                                 receivedTransferBytes = true
-                                emitStep(3, UploadStepStatus.PASS, "Path: $targetPath", "", "")
+                                emitStep(3, UploadStepStatus.PASS, "Cloudinary: ${CloudinaryVideoUploader.CLOUD_NAME} (${CloudinaryVideoUploader.UPLOAD_PRESET})", "", "")
                             }
                             currentStepNumber = 4
                             currentStage = "Step 4 (Upload progress)"
@@ -491,46 +496,42 @@ class IndiaTikTokRepository(
                         val step4Text = if (total > 0L) "$realPct% ($bytesLabel)" else "$realPct%"
                         emitStep(4, UploadStepStatus.RUNNING, step4Text, "", "")
                         val stage = if (total > 0L) {
-                            "Step 4: Uploading $label… $realPct% ($bytesLabel)"
+                            "Step 4: Uploading $label to Cloudinary… $realPct% ($bytesLabel)"
                         } else {
-                            "Step 4: Uploading $label… $realPct%"
+                            "Step 4: Uploading $label to Cloudinary… $realPct%"
                         }
                         reportProgress(realFraction, stage, sent, total)
                     },
                 )
                 if (uploadRes.isSuccess) {
                     val uploaded = uploadRes.getOrThrow()
-                    if (uploaded.downloadUrl.isBlank()) {
-                        val msg = "Firebase Storage returned an empty download URL."
-                        emitStep(4, UploadStepStatus.FAIL, "Empty download URL", "EMPTY_DOWNLOAD_URL", msg)
-                        return Result.failure(IllegalStateException("Step 4 [EMPTY_DOWNLOAD_URL]: $msg"))
+                    if (uploaded.secureUrl.isBlank() || uploaded.publicId.isBlank()) {
+                        val msg = "Cloudinary returned an empty secure_url or public_id."
+                        emitStep(4, UploadStepStatus.FAIL, msg, "EMPTY_CLOUDINARY_URL", msg)
+                        return Result.failure(IllegalStateException("Step 4 [EMPTY_CLOUDINARY_URL]: $msg"))
                     }
-                    if (isPhoto) {
-                        finalThumbnailUrl = uploaded.downloadUrl
-                        finalVideoUrl = ""
-                    } else {
-                        finalVideoUrl = uploaded.downloadUrl
-                    }
-                    storagePath = uploaded.storagePath
+                    finalVideoUrl = uploaded.secureUrl
+                    finalSecureUrl = uploaded.secureUrl
+                    finalPublicId = uploaded.publicId
+                    storagePath = uploaded.publicId
                     storageSynced = true
-                    storageNote = "Synced to Firebase Storage for cross-device viewing & sharing."
-                    emitStep(3, UploadStepStatus.PASS, "Path: ${uploaded.storagePath}", "", "")
+                    storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
+                    emitStep(3, UploadStepStatus.PASS, "Cloudinary public_id: ${uploaded.publicId}", "", "")
                     emitStep(
                         4,
                         UploadStepStatus.PASS,
-                        "100% (${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)})",
+                        "100% (${MediaPickerHelper.formatFileSizeLabel(uploaded.bytes)})",
                         "",
                         "",
                     )
                 } else {
-                    val storageErr = uploadRes.exceptionOrNull()
-                        ?: IllegalStateException("Firebase Storage upload failed. Verify Storage bucket & rules in Firebase Console.")
-                    val code = extractUploadErrorCode(storageErr)
-                    val storageDetail = storageErr.message?.takeIf { it.isNotBlank() }
-                        ?: FirebaseStorageHelper.mapStorageError(storageErr)
+                    val uploadErr = uploadRes.exceptionOrNull()
+                        ?: IllegalStateException("Cloudinary video upload failed. Tap Retry to try again.")
+                    val code = extractUploadErrorCode(uploadErr)
+                    val uploadDetail = MediaPickerHelper.formatUploadThrowable(uploadErr, "Cloudinary video upload failed.")
                     val failStep = if (receivedTransferBytes) 4 else 3
-                    emitStep(failStep, UploadStepStatus.FAIL, storageDetail, code, storageDetail)
-                    return Result.failure(IllegalStateException("Step $failStep [$code]: $storageDetail", storageErr))
+                    emitStep(failStep, UploadStepStatus.FAIL, uploadDetail, code, uploadDetail)
+                    return Result.failure(IllegalStateException("Step $failStep [$code]: $uploadDetail", uploadErr))
                 }
             } else if (trimmedUriHint.isBlank()) {
                 val msg = "No video file selected. Choose a video from Gallery, Files, or Camera before submitting."
@@ -543,7 +544,7 @@ class IndiaTikTokRepository(
                 emitStep(4, UploadStepStatus.PASS, "100% (remote)", "", "")
             }
 
-            // v17 bare-minimum upload: native video metadata/frame/audio fingerprinting
+            // Bare-minimum upload: native video metadata/frame/audio fingerprinting
             // (MediaMetadataRetriever, MediaExtractor, Bitmap.createScaledBitmap) is disabled during upload.
             // Plain colored placeholder is rendered via posterKey; thumbnailUrl stays empty for videos.
             val copyrightClaimId = ""
@@ -558,7 +559,7 @@ class IndiaTikTokRepository(
             currentStepNumber = 5
             currentStage = "Step 5 (Firestore document save)"
             emitStep(5, UploadStepStatus.RUNNING, "Creating Videos/${docRef.id}…", "", "")
-            reportProgress(1f, "Step 5: Saving ${if (isPhoto) "photo" else "video"} record to Cloud Firestore…", 0L, 0L)
+            reportProgress(1f, "Step 5: Saving video details to Cloud Firestore…", 0L, 0L)
             val effectiveDuration = 0L
             val cleanPreviewUrl = musicPreviewUrl.trim().take(1000)
             val payload = mapOf(
@@ -567,6 +568,8 @@ class IndiaTikTokRepository(
                 "creatorDisplayName" to creatorDisplayName.ifBlank { creatorUsername }.take(60),
                 "caption" to cleanCaption,
                 "videoUrl" to finalVideoUrl.take(1000).ifBlank { null },
+                "secure_url" to finalSecureUrl.take(1000).ifBlank { null },
+                "public_id" to finalPublicId.take(500).ifBlank { null },
                 "thumbnailUrl" to finalThumbnailUrl.take(1000).ifBlank { null },
                 "storagePath" to storagePath.take(500),
                 "storageSynced" to storageSynced,
@@ -659,7 +662,10 @@ class IndiaTikTokRepository(
             val uid = requireUid()
             val canDelete = video.userId == uid || isCurrentUserOwner()
             check(canDelete) { "Permission denied: you can only delete your own uploaded files." }
-            if (video.storagePath.isNotBlank()) {
+            val isCloudinaryAsset = video.public_id.isNotBlank() ||
+                video.secure_url.contains("res.cloudinary.com", ignoreCase = true) ||
+                video.videoUrl.contains("res.cloudinary.com", ignoreCase = true)
+            if (video.storagePath.isNotBlank() && !isCloudinaryAsset) {
                 FirebaseStorageHelper.deleteObject(video.storagePath)
             }
             db.collection("Videos").document(video.id).delete().await()
@@ -1733,24 +1739,53 @@ class IndiaTikTokRepository(
             var storageNote = "Metadata & local URI saved only."
 
             if (FirebaseStorageHelper.isLocalUploadableUri(localUriHint)) {
-                val targetPath = FirebaseStorageHelper.buildOwnerMediaPath(docRef.id, fileName)
-                val uploadRes = FirebaseStorageHelper.uploadLocalUri(
-                    localUriString = localUriHint,
-                    storagePath = targetPath,
-                    contentType = mimeType,
-                    onProgress = onProgress,
-                    context = appContext,
-                    sizeBytes = sizeBytes,
-                )
-                if (uploadRes.isSuccess) {
-                    val uploaded = uploadRes.getOrThrow()
-                    remoteUrl = uploaded.downloadUrl
-                    storagePath = uploaded.storagePath
+                val isVideoUpload = cleanType == "ad_video" ||
+                    cleanType == "promo_video" ||
+                    mimeType.trim().lowercase().startsWith("video/")
+                if (isVideoUpload) {
+                    val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
+                        context = appContext,
+                        localUriString = localUriHint,
+                        mimeType = mimeType.ifBlank { "video/mp4" },
+                        fileName = fileName,
+                        sizeBytes = sizeBytes,
+                        onProgress = { fraction, _, _ -> onProgress(fraction) },
+                    )
+                    val uploaded = uploadRes.getOrElse { err ->
+                        return Result.failure(
+                            IllegalStateException(
+                                com.example.ui.util.MediaPickerHelper.formatUploadThrowable(
+                                    err,
+                                    "Cloudinary video upload failed.",
+                                ),
+                                err,
+                            )
+                        )
+                    }
+                    remoteUrl = uploaded.secureUrl
+                    storagePath = uploaded.publicId
                     storageSynced = true
-                    storageNote = "Synced to Firebase Storage (/owner_media)."
+                    storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
                 } else {
-                    storageNote = uploadRes.exceptionOrNull()?.message
-                        ?: "Enable Firebase Storage bucket + storage.rules for cross-device hosting."
+                    val targetPath = FirebaseStorageHelper.buildOwnerMediaPath(docRef.id, fileName)
+                    val uploadRes = FirebaseStorageHelper.uploadLocalUri(
+                        localUriString = localUriHint,
+                        storagePath = targetPath,
+                        contentType = mimeType,
+                        onProgress = onProgress,
+                        context = appContext,
+                        sizeBytes = sizeBytes,
+                    )
+                    if (uploadRes.isSuccess) {
+                        val uploaded = uploadRes.getOrThrow()
+                        remoteUrl = uploaded.downloadUrl
+                        storagePath = uploaded.storagePath
+                        storageSynced = true
+                        storageNote = "Synced to Firebase Storage (/owner_media)."
+                    } else {
+                        storageNote = uploadRes.exceptionOrNull()?.message
+                            ?: "Enable Firebase Storage bucket + storage.rules for cross-device hosting."
+                    }
                 }
             }
 

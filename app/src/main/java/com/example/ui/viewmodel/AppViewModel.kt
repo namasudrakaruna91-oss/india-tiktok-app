@@ -1117,10 +1117,40 @@ class AppViewModel(
             showToast(msg)
             return
         }
-        val isPhoto = mediaType.equals("photo", ignoreCase = true)
+        val isPhoto = mediaType.equals("photo", ignoreCase = true) ||
+            mimeType.trim().lowercase().startsWith("image/") ||
+            MediaPickerHelper.isSupportedPhoto(mimeType, fileName)
+        if (isPhoto) {
+            val code = "VIDEO_ONLY"
+            val msg = com.example.data.FirebaseStorageHelper.VIDEO_ONLY_MESSAGE
+            UploadCrashLogStore.saveStepSync(
+                context = appContext,
+                stepNumber = 2,
+                stepTitle = uploadStepTitle(2),
+                status = "FAIL",
+                detail = msg,
+                errorCode = code,
+                errorMessage = msg,
+            )
+            _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
+                stepNumber = 2,
+                status = UploadStepStatus.FAIL,
+                detail = msg,
+                errorCode = code,
+                errorMessage = msg,
+            )
+            _uploadState.value = UploadState.Error(
+                message = "Step 2 [$code]: $msg",
+                stepNumber = 2,
+                errorCode = code,
+            )
+            _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
+            showToast(msg)
+            return
+        }
         if (videoUriHint.isBlank()) {
             val code = "NO_FILE_SELECTED"
-            val msg = "No ${if (isPhoto) "photo" else "video"} selected. Pick a file from Gallery, Files, or Camera."
+            val msg = "No video selected. Pick a video from Gallery, Files, or Camera."
             UploadCrashLogStore.saveStepSync(
                 context = appContext,
                 stepNumber = 2,
@@ -1148,7 +1178,7 @@ class AppViewModel(
         }
         // v17 bare-minimum upload: do NOT read or reject video duration via native retriever.
         val me = (currentUser.value as? UiState.Success)?.data
-        val label = if (isPhoto) "photo" else "video"
+        val label = "video"
         UploadCrashLogStore.saveStepSync(
             context = appContext,
             stepNumber = 2,
@@ -1172,6 +1202,7 @@ class AppViewModel(
         )
         viewModelScope.launch {
             try {
+                var lastPersistedDecile = -1
                 val res = repository.submitPendingVideo(
                     creatorUsername = me?.username ?: currentUserEmail.substringBefore("@"),
                     creatorDisplayName = me?.displayName ?: currentUserDisplayName,
@@ -1205,15 +1236,29 @@ class AppViewModel(
                         )
                     },
                     onStepLogUpdate = { step, status, detail, errorCode, errorMessage ->
-                        UploadCrashLogStore.saveStepSync(
-                            context = appContext,
-                            stepNumber = step,
-                            stepTitle = uploadStepTitle(step),
-                            status = status.name,
-                            detail = detail,
-                            errorCode = errorCode,
-                            errorMessage = errorMessage,
-                        )
+                        val shouldPersistSync = if (step == 4 && status == UploadStepStatus.RUNNING) {
+                            val pct = detail.substringBefore("%").trim().toIntOrNull()
+                            val decile = if (pct != null) pct / 10 else -1
+                            if (decile >= 0 && decile != lastPersistedDecile) {
+                                lastPersistedDecile = decile
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            true
+                        }
+                        if (shouldPersistSync) {
+                            UploadCrashLogStore.saveStepSync(
+                                context = appContext,
+                                stepNumber = step,
+                                stepTitle = uploadStepTitle(step),
+                                status = status.name,
+                                detail = detail,
+                                errorCode = errorCode,
+                                errorMessage = errorMessage,
+                            )
+                        }
                         _uploadStepLog.value = _uploadStepLog.value.withStep(
                             stepNumber = step,
                             status = status,

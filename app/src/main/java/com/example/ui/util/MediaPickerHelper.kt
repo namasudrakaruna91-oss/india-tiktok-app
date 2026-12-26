@@ -521,14 +521,14 @@ object MediaPickerHelper {
 
     /**
      * Safely copies a content:// or file:// URI into a temporary file under `cacheDir/upload_tmp`
-     * using a constant 64 KB buffered stream so large videos (e.g., 25 MB - 100 MB) never load into
+     * using a constant 64 KB buffered stream so large videos (e.g., 25 MB - 500 MB) never load into
      * RAM and never fail mid-upload from expiring Android 13-15 Photo Picker URI grants.
      */
     fun copyUriToTempFile(
         context: Context,
         uri: Uri,
         extension: String = "mp4",
-        maxBytes: Long = 100L * 1024L * 1024L,
+        maxBytes: Long = 500L * 1024L * 1024L,
         onBytesCopied: (Long) -> Unit = {},
     ): Result<File> {
         val safeExt = extension.lowercase(Locale.US)

@@ -95,6 +95,12 @@ data class UploadStepLog(
 fun extractUploadErrorCode(error: Throwable?): String {
     if (error == null) return "UNKNOWN_ERROR"
     val chain = generateSequence(error) { it.cause }.toList()
+    chain.filterIsInstance<CloudinaryUploadHttpException>().firstOrNull()?.let { ex ->
+        return "CLOUDINARY_HTTP_${ex.httpCode}"
+    }
+    chain.filterIsInstance<ChunkedUploadHttpException>().firstOrNull()?.let { ex ->
+        return "STORAGE_HTTP_${ex.httpCode}"
+    }
     chain.filterIsInstance<StorageException>().firstOrNull()?.let { ex ->
         val http = if (ex.httpResultCode > 0) "_HTTP_${ex.httpResultCode}" else ""
         return "STORAGE_${ex.errorCode}$http"

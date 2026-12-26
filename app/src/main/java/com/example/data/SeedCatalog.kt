@@ -20,7 +20,7 @@ object SeedCatalog {
     const val OWNER_PAYMENT_MAX_INR = 50_000.0
     const val OWNER_VIEWS_TARGET_MIN = 0L
     const val OWNER_VIEWS_TARGET_MAX = 2_000_000L
-    const val OWNER_MEDIA_MAX_VIDEO_BYTES = 100L * 1024L * 1024L // 100 MB
+    const val OWNER_MEDIA_MAX_VIDEO_BYTES = 500L * 1024L * 1024L // 500 MB
     const val OWNER_MEDIA_MAX_IMAGE_BYTES = 10L * 1024L * 1024L  // 10 MB
     val AD_DURATION_OPTIONS_SEC: List<Int> = listOf(1, 2, 3, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60)
     val AD_SKIP_OPTIONS_SEC: List<Int> = listOf(1, 2, 3)

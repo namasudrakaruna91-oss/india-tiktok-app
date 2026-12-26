@@ -3,10 +3,20 @@ package com.example
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.ChunkedResumableUploader
+import com.example.data.ChunkedUploadHttpException
+import com.example.data.ChunkedUploadRequest
+import com.example.data.ChunkedUploadResponse
+import com.example.data.CloudinaryChunkRequest
+import com.example.data.CloudinaryChunkResponse
+import com.example.data.CloudinaryUploadHttpException
+import com.example.data.CloudinaryUploadTransport
+import com.example.data.CloudinaryVideoUploader
 import com.example.data.FirebaseStorageHelper
 import com.example.data.ItunesHttpResponse
 import com.example.data.ItunesMusicSearchService
 import com.example.data.MusicSearchUiState
+import com.example.data.ResumableUploadTransport
 import com.example.data.UploadCrashLogStore
 import com.example.data.UploadStepLog
 import com.example.data.UploadStepStatus
@@ -222,7 +232,7 @@ class KabrazoV15UpdateTest {
     // --- Part 1, 3 (v16), and 4 (Button Layout) Verification ---
 
     @Test
-    fun `project source files satisfy KABRAZO branding, SEO, Profile v16, and button placement`() {
+    fun `project source files satisfy KABRAZO branding, SEO, Profile v18, and button placement`() {
         val root = File(System.getProperty("user.dir") ?: ".").let { cwd ->
             if (File(cwd, "src/main").exists()) cwd.parentFile ?: cwd else cwd
         }
@@ -249,14 +259,32 @@ class KabrazoV15UpdateTest {
         assertTrue(downloaderKt.contains("kabrazo_\${safeName}"))
         assertEquals("https://indiatiktok.app/watch?id=vid1", MediaDownloader.buildShareUrl("vid1"))
 
-        // 4. ProfileScreen displays visible v17 badge & persisted crash log card; UploadVideoScreen disables native duration read
+        // 4. ProfileScreen displays visible v18 badge & persisted crash log card; UploadVideoScreen disables native duration read
         val socialKt = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
         assertTrue(socialKt.contains("profile_version_badge"))
-        assertTrue(socialKt.contains("text = \"v17\""))
+        assertTrue(socialKt.contains("text = \"v18\""))
+        assertTrue(socialKt.contains("Max size: 500 MB"))
+        assertTrue(socialKt.contains("3 minutes"))
         assertTrue(socialKt.contains("profile_last_upload_log_card"))
         assertTrue(socialKt.contains("clear_last_upload_log_button"))
         assertFalse(socialKt.contains("readDuration = !currentPhotoMode"))
         assertTrue(socialKt.contains("readDuration = false"))
+        // Video-only upload screen checks (profile avatar picker remains separate)
+        val uploadSection = socialKt.substringAfter("fun UploadVideoScreen(").substringBefore("@Composable\nprivate fun LastUploadCrashLogCard(")
+        assertFalse(uploadSection.contains("upload_mode_photo"))
+        assertFalse(uploadSection.contains("ImageOnly"))
+        assertFalse(uploadSection.contains("PHOTO_MIME_TYPES"))
+        assertFalse(uploadSection.contains("allFilesPicker.launch(\"*/*\")"))
+        assertTrue(uploadSection.contains("allFilesPicker.launch(\"video/*\")"))
+        assertTrue(uploadSection.contains("VIDEO_ONLY_MESSAGE"))
+        val profileAvatarSection = socialKt.substringAfter("avatarPicker.launch(")
+        assertTrue(profileAvatarSection.contains("ImageOnly"))
+        val ownerMediaKt = File(root, "app/src/main/java/com/example/ui/screens/owner/OwnerMediaUploadDeleteTab.kt").readText()
+        assertFalse(ownerMediaKt.contains("owner_pick_image_button"))
+        assertFalse(ownerMediaKt.contains("ImageOnly"))
+        assertFalse(ownerMediaKt.contains("PHOTO_MIME_TYPES"))
+        assertFalse(ownerMediaKt.contains("allFilesLauncher.launch(\"*/*\")"))
+        assertTrue(ownerMediaKt.contains("VIDEO_ONLY_MESSAGE"))
         assertTrue(socialKt.contains("#kabrazo #mumbai"))
         assertFalse(socialKt.contains("#indiatiktok #mumbai"))
         assertTrue(socialKt.contains("upload_step_log_card"))
@@ -264,15 +292,25 @@ class KabrazoV15UpdateTest {
         assertTrue(socialKt.contains("Stayed on Upload Screen"))
         assertTrue(socialKt.contains("canNavigateHomeAfterUpload"))
 
-        // 4b. Repository submitPendingVideo uses directAsIs=true with NO copyUriToTempFile or native fingerprinting
+        // 4b. Repository submitPendingVideo uses CloudinaryVideoUploader and saves secure_url + public_id with NO native fingerprinting
         val repoKt = File(root, "app/src/main/java/com/example/data/IndiaTikTokRepository.kt").readText()
         val submitBlock = repoKt.substringAfter("suspend fun submitPendingVideo(")
             .substringBefore("suspend fun deleteMyUploadedMedia(")
-        assertTrue(submitBlock.contains("directAsIs = true"))
-        assertTrue(submitBlock.contains("onBeforeStorageCall"))
+        assertTrue(submitBlock.contains("CloudinaryVideoUploader.uploadVideoUri"))
+        assertTrue(submitBlock.contains("\"secure_url\" to"))
+        assertTrue(submitBlock.contains("\"public_id\" to"))
+        assertTrue(submitBlock.contains("onBeforeCall"))
         assertFalse(submitBlock.contains("extractFingerprintSafely"))
         assertFalse(submitBlock.contains("copyUriToTempFile"))
         assertFalse(submitBlock.contains("validateVideoDuration"))
+        // Owner video uploads also route to Cloudinary while profile avatar stays on Firebase Storage
+        val ownerUploadBlock = repoKt.substringAfter("suspend fun uploadOwnerMediaRecord(")
+            .substringBefore("suspend fun deleteOwnerMediaRecord(")
+        assertTrue(ownerUploadBlock.contains("CloudinaryVideoUploader.uploadVideoUri"))
+        val avatarBlock = repoKt.substringAfter("suspend fun uploadMyAvatar(")
+            .substringBefore("suspend fun moderateVideo(")
+        assertTrue(avatarBlock.contains("FirebaseStorageHelper.uploadLocalUri"))
+        assertFalse(avatarBlock.contains("CloudinaryVideoUploader"))
 
         // 5. IndiaTikTokApp guards AuthStateListener during active upload and gates Home redirect
         val appKt = File(root, "app/src/main/java/com/example/ui/IndiaTikTokApp.kt").readText()
@@ -293,9 +331,35 @@ class KabrazoV15UpdateTest {
         assertTrue(chromeKt.contains("if (!transparentOverlay)"))
         assertTrue(chromeKt.contains("top_bar_search_btn"))
 
-        // 8. Firestore rules allow musicPreviewUrl on Videos create
+        // 8. Firestore rules allow musicPreviewUrl, secure_url, public_id, and 180s duration; Storage rules allow 500 MB (524288000 bytes)
         val rules = File(root, "firestore.rules").readText()
         assertTrue(rules.contains("'musicPreviewUrl'"))
+        assertTrue(rules.contains("'secure_url'"))
+        assertTrue(rules.contains("'public_id'"))
+        assertTrue(rules.contains("incoming().durationSec <= 180"))
+        assertTrue(rules.contains("data.sizeBytes <= 524288000"))
+        val storageRules = File(root, "storage.rules").readText()
+        assertTrue(storageRules.contains("request.resource.size <= 524288000"))
+
+        // 9. No full-file Base64, readBytes, or API secrets in executable code of upload helpers
+        fun stripCommentLines(src: String): String =
+            src.lineSequence()
+                .map { it.trimStart() }
+                .filterNot { it.startsWith("//") || it.startsWith("*") || it.startsWith("/*") }
+                .joinToString("\n")
+        val helperCode = stripCommentLines(File(root, "app/src/main/java/com/example/data/FirebaseStorageHelper.kt").readText())
+        val uploaderCode = stripCommentLines(File(root, "app/src/main/java/com/example/data/ChunkedResumableUploader.kt").readText())
+        val cloudinaryCode = stripCommentLines(File(root, "app/src/main/java/com/example/data/CloudinaryVideoUploader.kt").readText())
+        assertFalse(helperCode.contains("Base64"))
+        assertFalse(helperCode.contains("readBytes("))
+        assertFalse(uploaderCode.contains("Base64"))
+        assertFalse(uploaderCode.contains("readBytes("))
+        assertTrue(uploaderCode.contains("setFixedLengthStreamingMode"))
+        assertFalse(cloudinaryCode.contains("Base64"))
+        assertFalse(cloudinaryCode.contains("readBytes("))
+        assertFalse(cloudinaryCode.contains("api_secret", ignoreCase = true))
+        assertFalse(cloudinaryCode.contains("api_key", ignoreCase = true))
+        assertTrue(cloudinaryCode.contains("setFixedLengthStreamingMode"))
     }
 
     // --- v16 5-Step Upload Diagnostics & Navigation Guard Tests ---
@@ -391,5 +455,382 @@ class KabrazoV15UpdateTest {
 
         UploadCrashLogStore.clear(context)
         assertFalse(UploadCrashLogStore.getLastRecord(context).hasEntry)
+    }
+
+    // --- v18: 500 MB / 3 min limits & real >100 MB (105 MB) chunked resumable upload test ---
+
+    @Test
+    fun `v18 accepts 101 MB and 59s videos up to 500 MB and 180 seconds`() {
+        val oneHundredOneMb = 101L * 1024L * 1024L
+        val fiveHundredMb = 500L * 1024L * 1024L
+        assertEquals(fiveHundredMb, FirebaseStorageHelper.MAX_VIDEO_BYTES)
+        assertEquals(180L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
+
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", oneHundredOneMb, fileName = "phone_59s.mp4").isSuccess)
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", fiveHundredMb, fileName = "max_500mb.mp4").isSuccess)
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", fiveHundredMb + 1L, fileName = "over_500mb.mp4").isFailure)
+
+        assertTrue(FirebaseStorageHelper.validateVideoDuration(59L).isSuccess)
+        assertTrue(FirebaseStorageHelper.validateVideoDuration(180L).isSuccess)
+        assertTrue(FirebaseStorageHelper.validateVideoDuration(181L).isFailure)
+
+        val http403 = ChunkedUploadHttpException(403, "Permission denied")
+        assertEquals("STORAGE_HTTP_403", extractUploadErrorCode(http403))
+    }
+
+    @Test
+    fun `photo upload is rejected with Sirf video upload hoga while profile avatar stays allowed`() {
+        val jpgReject = FirebaseStorageHelper.validateUploadSizeAndMime("image/jpeg", 500_000L, isAvatar = false, fileName = "pic.jpg")
+        assertTrue(jpgReject.isFailure)
+        assertEquals("Sirf video upload hoga", jpgReject.exceptionOrNull()?.message)
+
+        val pngReject = FirebaseStorageHelper.validateUploadSizeAndMime("image/png", 500_000L, isAvatar = false, fileName = "pic.png")
+        assertTrue(pngReject.isFailure)
+        assertEquals("Sirf video upload hoga", pngReject.exceptionOrNull()?.message)
+
+        val heicByExtReject = FirebaseStorageHelper.validateUploadSizeAndMime("application/octet-stream", 500_000L, isAvatar = false, fileName = "cam.heic")
+        assertTrue(heicByExtReject.isFailure)
+        assertEquals("Sirf video upload hoga", heicByExtReject.exceptionOrNull()?.message)
+
+        // Profile photo (avatar) change must remain allowed
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("image/jpeg", 500_000L, isAvatar = true, fileName = "avatar.jpg").isSuccess)
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("image/png", 500_000L, isAvatar = true, fileName = "avatar.png").isSuccess)
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", 500_000L, isAvatar = true, fileName = "clip.mp4").isFailure)
+    }
+
+    @Test
+    fun `ChunkedResumableUploader streams real 105 MB file in 512 KB chunks with progress and resume`() = runTest {
+        val totalBytes = 105L * 1024L * 1024L + 12345L // > 100 MB non-aligned size
+        val tmpFile = File.createTempFile("kabrazo_test_105mb_", ".mp4")
+        try {
+            // Write a real 105+ MB file to disk using a 1 MB buffer
+            val pattern = ByteArray(1024 * 1024) { idx -> (idx * 31 % 251).toByte() }
+            tmpFile.outputStream().use { out ->
+                var written = 0L
+                while (written < totalBytes) {
+                    val toWrite = minOf(pattern.size.toLong(), totalBytes - written).toInt()
+                    out.write(pattern, 0, toWrite)
+                    written += toWrite
+                }
+            }
+            assertEquals(totalBytes, tmpFile.length())
+
+            var serverOffset = 0L
+            var chunkCalls = 0
+            var injectedFailure = false
+            var queryCalls = 0
+            var maxSingleChunkLen = 0
+            var finalized = false
+            val progressSnapshots = mutableListOf<Int>()
+
+            val transport = object : ResumableUploadTransport {
+                override fun startSession(
+                    endpointUrl: String,
+                    idToken: String,
+                    storagePath: String,
+                    contentType: String,
+                    totalBytes: Long,
+                ): ChunkedUploadResponse {
+                    assertTrue(endpointUrl.contains("uploadType=resumable"))
+                    assertEquals("Bearer".let { "fake_token" }, idToken)
+                    return ChunkedUploadResponse(
+                        statusCode = 200,
+                        uploadUrl = "https://firebasestorage.googleapis.com/session/test105mb",
+                    )
+                }
+
+                override fun uploadChunk(
+                    sessionUrl: String,
+                    idToken: String,
+                    offset: Long,
+                    chunkBuffer: ByteArray,
+                    chunkStart: Int,
+                    chunkLength: Int,
+                    finalize: Boolean,
+                ): ChunkedUploadResponse {
+                    chunkCalls++
+                    if (chunkLength > maxSingleChunkLen) maxSingleChunkLen = chunkLength
+                    assertTrue("Chunk exceeds 512 KB!", chunkLength <= ChunkedResumableUploader.DEFAULT_CHUNK_SIZE_BYTES)
+                    assertEquals("Offset mismatch at chunk $chunkCalls", serverOffset, offset)
+
+                    // Simulate one transient network failure around chunk #50 (~25 MB) to verify resume
+                    if (chunkCalls == 50 && !injectedFailure) {
+                        injectedFailure = true
+                        throw java.io.IOException("Simulated transient 4G drop")
+                    }
+
+                    serverOffset += chunkLength
+                    return if (finalize) {
+                        finalized = true
+                        ChunkedUploadResponse(
+                            statusCode = 200,
+                            body = """{"name":"videos/uid1/vid105.mp4","downloadTokens":"tok_abc_123"}""",
+                            uploadStatus = "final",
+                            sizeReceived = serverOffset,
+                        )
+                    } else {
+                        assertEquals("Non-final chunk must be multiple of 256 KiB", 0, chunkLength % ChunkedResumableUploader.GCS_MIN_CHUNK_MULTIPLE)
+                        ChunkedUploadResponse(
+                            statusCode = 308,
+                            uploadStatus = "active",
+                            sizeReceived = serverOffset,
+                        )
+                    }
+                }
+
+                override fun queryOffset(sessionUrl: String, idToken: String): ChunkedUploadResponse {
+                    queryCalls++
+                    return ChunkedUploadResponse(
+                        statusCode = 308,
+                        uploadStatus = "active",
+                        sizeReceived = serverOffset,
+                    )
+                }
+            }
+
+            val req = ChunkedUploadRequest(
+                bucket = "gen-lang-client-0412344879.firebasestorage.app",
+                storagePath = "videos/uid1/vid105.mp4",
+                contentType = "video/mp4",
+                idToken = "fake_token",
+                totalBytes = totalBytes,
+            )
+
+            val runtime = Runtime.getRuntime()
+            runtime.gc()
+            val heapBefore = runtime.totalMemory() - runtime.freeMemory()
+            var peakHeap = heapBefore
+
+            val res = ChunkedResumableUploader.uploadStream(
+                request = req,
+                openStream = { tmpFile.inputStream() },
+                transport = transport,
+                onProgress = { fraction, sent, total ->
+                    val used = runtime.totalMemory() - runtime.freeMemory()
+                    if (used > peakHeap) peakHeap = used
+                    val pct = (fraction * 100f).toInt()
+                    if (progressSnapshots.isEmpty() || progressSnapshots.last() != pct) {
+                        progressSnapshots.add(pct)
+                    }
+                    assertTrue(sent <= total)
+                },
+            )
+
+            assertTrue("Upload failed: ${res.exceptionOrNull()?.message}", res.isSuccess)
+            val outcome = res.getOrThrow()
+            assertEquals("videos/uid1/vid105.mp4", outcome.storagePath)
+            assertTrue(outcome.downloadUrl.contains("token=tok_abc_123"))
+            assertEquals(totalBytes, serverOffset)
+            assertTrue(finalized)
+            assertTrue("Expected retry query after simulated drop", queryCalls == 1)
+            assertTrue("Expected > 200 chunks for 105 MB at 512 KB, got $chunkCalls", chunkCalls >= 211)
+            assertEquals(ChunkedResumableUploader.DEFAULT_CHUNK_SIZE_BYTES, maxSingleChunkLen)
+            assertEquals(0, progressSnapshots.first())
+            assertEquals(100, progressSnapshots.last())
+            val heapGrowthMb = (peakHeap - heapBefore) / (1024L * 1024L)
+            assertTrue("Heap grew too much (${heapGrowthMb} MB) for constant-chunk upload!", heapGrowthMb < 64L)
+            println("TEST_105MB_RESULT: totalBytes=$totalBytes, chunks=$chunkCalls, maxChunkBytes=$maxSingleChunkLen, retriesQueried=$queryCalls, heapGrowthMb=$heapGrowthMb, progressSteps=${progressSnapshots.size}")
+        } finally {
+            tmpFile.delete()
+        }
+    }
+
+    // --- Cloudinary Unsigned Chunked Video Upload Tests ---
+
+    @Test
+    fun `CloudinaryVideoUploader uses exact unsigned endpoint, cloud name, preset, and no API secret`() {
+        assertEquals("qjgj6a3a", CloudinaryVideoUploader.CLOUD_NAME)
+        assertEquals("india_tiktok_upload", CloudinaryVideoUploader.UPLOAD_PRESET)
+        assertEquals(
+            "https://api.cloudinary.com/v1_1/qjgj6a3a/video/upload",
+            CloudinaryVideoUploader.UPLOAD_ENDPOINT,
+        )
+        assertTrue(
+            "Chunk size must be >= Cloudinary 5 MB minimum",
+            CloudinaryVideoUploader.DEFAULT_CHUNK_SIZE_BYTES >= CloudinaryVideoUploader.MIN_CLOUDINARY_CHUNK_BYTES,
+        )
+        val record = VideoRecord(
+            id = "vid_cloud_1",
+            userId = "uid_1",
+            videoUrl = "https://res.cloudinary.com/qjgj6a3a/video/upload/v1/sample.mp4",
+            secure_url = "https://res.cloudinary.com/qjgj6a3a/video/upload/v1/sample.mp4",
+            public_id = "kabrazo/sample_id",
+        )
+        assertEquals("https://res.cloudinary.com/qjgj6a3a/video/upload/v1/sample.mp4", record.secure_url)
+        assertEquals("kabrazo/sample_id", record.public_id)
+    }
+
+    @Test
+    fun `CloudinaryVideoUploader chunks large video with Content-Range, retries transient errors, reports progress, and parses result`() = runTest {
+        val chunkSize = 6 * 1024 * 1024 // 6 MB
+        val totalBytes = 14L * 1024L * 1024L + 777L // 3 chunks: 6 MB, 6 MB, ~2 MB
+        val tmpFile = File.createTempFile("kabrazo_cloud_14mb_", ".mp4")
+        try {
+            val pattern = ByteArray(1024 * 1024) { idx -> ((idx * 17) % 251).toByte() }
+            tmpFile.outputStream().use { out ->
+                var written = 0L
+                while (written < totalBytes) {
+                    val toWrite = minOf(pattern.size.toLong(), totalBytes - written).toInt()
+                    out.write(pattern, 0, toWrite)
+                    written += toWrite
+                }
+            }
+
+            val observedRanges = mutableListOf<String>()
+            val observedUploadIds = mutableSetOf<String>()
+            var attemptCount = 0
+            var injectedIoError = false
+            var injected503Error = false
+            val progressSnapshots = mutableListOf<Int>()
+
+            val transport = object : CloudinaryUploadTransport {
+                override fun uploadChunk(
+                    request: CloudinaryChunkRequest,
+                    onBytesWritten: (Int) -> Unit,
+                ): CloudinaryChunkResponse {
+                    attemptCount++
+                    assertEquals("https://api.cloudinary.com/v1_1/qjgj6a3a/video/upload", request.endpointUrl)
+                    assertEquals("india_tiktok_upload", request.uploadPreset)
+                    assertTrue("Files > 6 MB must use chunked upload", request.isChunked)
+                    observedUploadIds.add(request.uniqueUploadId)
+
+                    // Simulate transient network drop on chunk 1
+                    if (request.rangeStart == 0L && !injectedIoError) {
+                        injectedIoError = true
+                        onBytesWritten(request.chunkLength / 4)
+                        throw java.io.IOException("Simulated transient 4G disconnect")
+                    }
+                    // Simulate transient HTTP 503 on chunk 2
+                    if (request.rangeStart == chunkSize.toLong() && !injected503Error) {
+                        injected503Error = true
+                        return CloudinaryChunkResponse(503, """{"error":{"message":"Temporary service unavailable"}}""")
+                    }
+
+                    // Stream byte-level progress
+                    onBytesWritten(request.chunkLength / 2)
+                    onBytesWritten(request.chunkLength - request.chunkLength / 2)
+
+                    observedRanges.add("${request.rangeStart}-${request.rangeEndInclusive}/${request.totalBytes}")
+                    val isFinal = request.rangeEndInclusive == totalBytes - 1L
+                    return if (isFinal) {
+                        CloudinaryChunkResponse(
+                            statusCode = 200,
+                            body = """{"secure_url":"https://res.cloudinary.com/qjgj6a3a/video/upload/v1700/kabrazo_test.mp4","public_id":"kabrazo_test","bytes":$totalBytes,"duration":42.5}""",
+                        )
+                    } else {
+                        CloudinaryChunkResponse(statusCode = 200, body = """{"done":false}""")
+                    }
+                }
+            }
+
+            val res = CloudinaryVideoUploader.uploadStream(
+                openStream = { tmpFile.inputStream() },
+                totalBytes = totalBytes,
+                fileName = "phone_clip.mp4",
+                contentType = "video/mp4",
+                chunkSizeBytes = chunkSize,
+                maxRetriesPerChunk = 3,
+                retryBackoffMs = 0L,
+                transport = transport,
+                onProgress = { fraction, sent, total ->
+                    assertTrue(sent <= total)
+                    val pct = (fraction * 100f).toInt()
+                    if (progressSnapshots.isEmpty() || progressSnapshots.last() != pct) {
+                        progressSnapshots.add(pct)
+                    }
+                },
+            )
+
+            assertTrue("Expected success, got ${res.exceptionOrNull()?.message}", res.isSuccess)
+            val result = res.getOrThrow()
+            assertEquals("https://res.cloudinary.com/qjgj6a3a/video/upload/v1700/kabrazo_test.mp4", result.secureUrl)
+            assertEquals("kabrazo_test", result.publicId)
+            assertEquals(totalBytes, result.bytes)
+            assertEquals(1, observedUploadIds.size)
+            assertEquals(3, observedRanges.size)
+            assertEquals("0-${chunkSize - 1}/$totalBytes", observedRanges[0])
+            assertEquals("$chunkSize-${chunkSize * 2 - 1}/$totalBytes", observedRanges[1])
+            assertEquals("${chunkSize * 2}-${totalBytes - 1}/$totalBytes", observedRanges[2])
+            assertEquals(5, attemptCount) // 3 chunks + 1 IO retry + 1 HTTP 503 retry
+            assertEquals(0, progressSnapshots.first())
+            assertEquals(100, progressSnapshots.last())
+        } finally {
+            tmpFile.delete()
+        }
+    }
+
+    @Test
+    fun `CloudinaryVideoUploader uploads small video as single POST and fails immediately on HTTP 400 or missing fields`() = runTest {
+        val smallBytes = ByteArray(1024) { 7 }
+        var smallCallCount = 0
+        val smallOk = CloudinaryVideoUploader.uploadStream(
+            openStream = { smallBytes.inputStream() },
+            totalBytes = smallBytes.size.toLong(),
+            fileName = "short.mp4",
+            contentType = "video/mp4",
+            retryBackoffMs = 0L,
+            transport = object : CloudinaryUploadTransport {
+                override fun uploadChunk(
+                    request: CloudinaryChunkRequest,
+                    onBytesWritten: (Int) -> Unit,
+                ): CloudinaryChunkResponse {
+                    smallCallCount++
+                    assertFalse("Small file <= 6 MB should upload in a single multipart POST", request.isChunked)
+                    onBytesWritten(request.chunkLength)
+                    return CloudinaryChunkResponse(
+                        200,
+                        """{"secure_url":"https://res.cloudinary.com/qjgj6a3a/video/upload/v1/short.mp4","public_id":"short_1","bytes":1024}""",
+                    )
+                }
+            },
+        )
+        assertTrue(smallOk.isSuccess)
+        assertEquals(1, smallCallCount)
+
+        // HTTP 400 must NOT retry and must expose exact Cloudinary error code + message
+        var err400Calls = 0
+        val err400 = CloudinaryVideoUploader.uploadStream(
+            openStream = { smallBytes.inputStream() },
+            totalBytes = smallBytes.size.toLong(),
+            fileName = "short.mp4",
+            contentType = "video/mp4",
+            maxRetriesPerChunk = 3,
+            retryBackoffMs = 0L,
+            transport = object : CloudinaryUploadTransport {
+                override fun uploadChunk(
+                    request: CloudinaryChunkRequest,
+                    onBytesWritten: (Int) -> Unit,
+                ): CloudinaryChunkResponse {
+                    err400Calls++
+                    return CloudinaryChunkResponse(
+                        400,
+                        """{"error":{"message":"Upload preset not found"}}""",
+                    )
+                }
+            },
+        )
+        assertTrue(err400.isFailure)
+        assertEquals(1, err400Calls)
+        val cause = err400.exceptionOrNull()
+        assertTrue(cause is CloudinaryUploadHttpException)
+        assertEquals("CLOUDINARY_HTTP_400", extractUploadErrorCode(cause))
+        assertTrue(cause?.message.orEmpty().contains("Upload preset not found"))
+
+        // Missing secure_url/public_id must fail cleanly
+        val missingFields = CloudinaryVideoUploader.uploadStream(
+            openStream = { smallBytes.inputStream() },
+            totalBytes = smallBytes.size.toLong(),
+            fileName = "short.mp4",
+            contentType = "video/mp4",
+            retryBackoffMs = 0L,
+            transport = object : CloudinaryUploadTransport {
+                override fun uploadChunk(
+                    request: CloudinaryChunkRequest,
+                    onBytesWritten: (Int) -> Unit,
+                ): CloudinaryChunkResponse = CloudinaryChunkResponse(200, """{"bytes":1024}""")
+            },
+        )
+        assertTrue(missingFields.isFailure)
+        assertTrue(missingFields.exceptionOrNull()?.message.orEmpty().contains("secure_url"))
     }
 }

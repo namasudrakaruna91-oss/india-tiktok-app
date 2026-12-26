@@ -332,7 +332,7 @@ fun ProfileScreen(
                             modifier = Modifier.testTag("profile_version_badge"),
                         ) {
                             Text(
-                                text = "v17",
+                                text = "v18",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = NoirTextPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -754,7 +754,6 @@ fun UploadVideoScreen(
     val musicPaused = !ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner
     val selectedMusic by vm.selectedMusicForUpload.collectAsState()
     var showMusicPicker by remember { mutableStateOf(false) }
-    var mediaType by rememberSaveable { mutableStateOf("video") }
     var pickedUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedUri by remember { mutableStateOf<Uri?>(pickedUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }) }
     var pickedMeta by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
@@ -772,40 +771,53 @@ fun UploadVideoScreen(
     var posterKey by rememberSaveable { mutableStateOf("mumbai") }
     var downloadAllowed by rememberSaveable { mutableStateOf(true) }
 
-    val isPhotoMode = mediaType == "photo"
-    val mediaLabel = if (isPhotoMode) "Photo" else "Video"
-    val modeMimeTypes = if (isPhotoMode) MediaPickerHelper.PHOTO_MIME_TYPES else MediaPickerHelper.VIDEO_MIME_TYPES
+    val mediaLabel = "Video"
+    val modeMimeTypes = MediaPickerHelper.VIDEO_MIME_TYPES
 
     fun acceptPickedUri(uri: Uri, source: String) {
-        val currentPhotoMode = mediaType == "photo"
         pickerLaunchError = null
         pickedValidationError = null
         isInspectingMedia = true
-        val fallbackMime = if (currentPhotoMode) "image/jpeg" else "video/mp4"
         val appContext = context.applicationContext
         scope.launch {
             try {
                 val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
                     context = appContext,
                     uri = uri,
-                    fallbackMime = fallbackMime,
+                    fallbackMime = "video/mp4",
                     sourceLabel = source,
                     readDuration = false,
                 )
+                val isImageSelection = meta.mimeType.trim().lowercase().startsWith("image/") ||
+                    MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)
+                if (isImageSelection) {
+                    val msg = FirebaseStorageHelper.VIDEO_ONLY_MESSAGE
+                    pickedUri = null
+                    pickedUriString = null
+                    pickedMeta = null
+                    pickedSource = ""
+                    pickedValidationError = msg
+                    pickerLaunchError = msg
+                    UploadCrashLogStore.saveStepSync(
+                        context = appContext,
+                        stepNumber = 2,
+                        stepTitle = "Video file read?",
+                        status = "FAIL",
+                        detail = "Image rejected: ${meta.fileName} (${meta.mimeType})",
+                        errorCode = "VIDEO_ONLY",
+                        errorMessage = msg,
+                    )
+                    vm.showFeedbackMessage(msg)
+                    return@launch
+                }
                 val check = FirebaseStorageHelper.validateUploadSizeAndMime(
                     mimeType = meta.mimeType,
                     sizeBytes = meta.sizeBytes,
+                    isAvatar = false,
                     fileName = meta.fileName,
                 )
-                val modeMismatch = when {
-                    currentPhotoMode && !MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName) ->
-                        "Selected file (${meta.fileName}) is not a supported photo (JPG, PNG, WEBP, GIF, HEIC)."
-                    !currentPhotoMode && !MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName) ->
-                        "Selected file (${meta.fileName}) is not a supported video (MP4, MOV, WEBM, 3GP, MKV)."
-                    else -> null
-                }
-                val durationError = if (!currentPhotoMode && meta.durationSec > 0L) {
-                    FirebaseStorageHelper.validateVideoDuration(meta.durationSec).exceptionOrNull()?.localizedMessage
+                val modeMismatch = if (!MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName)) {
+                    "${FirebaseStorageHelper.VIDEO_ONLY_MESSAGE} (${meta.fileName} is not a supported video: MP4, MOV, WEBM, 3GP, MKV)."
                 } else {
                     null
                 }
@@ -813,9 +825,9 @@ fun UploadVideoScreen(
                 pickedUriString = uri.toString()
                 pickedMeta = meta
                 pickedSource = source
-                pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage ?: durationError
-                if (durationError != null) {
-                    vm.showFeedbackMessage(durationError)
+                pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage
+                if (pickedValidationError != null) {
+                    vm.showFeedbackMessage(pickedValidationError!!)
                 }
                 vm.resetUploadState()
             } catch (e: CancellationException) {
@@ -888,11 +900,7 @@ fun UploadVideoScreen(
 
     fun openGalleryWithFallback() {
         pickerLaunchError = null
-        val visualType = if (isPhotoMode) {
-            ActivityResultContracts.PickVisualMedia.ImageOnly
-        } else {
-            ActivityResultContracts.PickVisualMedia.VideoOnly
-        }
+        val visualType = ActivityResultContracts.PickVisualMedia.VideoOnly
         if (MediaPickerHelper.isSystemPhotoPickerAvailable(context)) {
             MediaPickerHelper.safeLaunchPicker(
                 action = { galleryPicker.launch(PickVisualMediaRequest(visualType)) },
@@ -902,7 +910,7 @@ fun UploadVideoScreen(
         } else {
             MediaPickerHelper.safeLaunchPicker(
                 action = { openDocPicker.launch(modeMimeTypes) },
-                fallbackAction = { allFilesPicker.launch("*/*") },
+                fallbackAction = { allFilesPicker.launch("video/*") },
                 onError = { pickerLaunchError = it },
             )
         }
@@ -912,7 +920,7 @@ fun UploadVideoScreen(
         pickerLaunchError = null
         MediaPickerHelper.safeLaunchPicker(
             action = { openDocPicker.launch(modeMimeTypes) },
-            fallbackAction = { allFilesPicker.launch("*/*") },
+            fallbackAction = { allFilesPicker.launch("video/*") },
             onError = { pickerLaunchError = it },
         )
     }
@@ -1063,41 +1071,29 @@ fun UploadVideoScreen(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                listOf("video" to "Video (max 60s)", "photo" to "Photo (max 10 MB)").forEach { (key, label) ->
-                    val sel = mediaType == key
-                    Surface(
-                        onClick = {
-                            if (mediaType != key) {
-                                mediaType = key
-                                pickedUri = null
-                                pickedUriString = null
-                                pickedMeta = null
-                                pickedSource = ""
-                                pickedValidationError = null
-                                vm.resetUploadState()
-                            }
-                        },
-                        color = if (sel) CrimsonPrimary else NoirSurfaceElevated,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, if (sel) CrimsonPrimary else NoirBorder),
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("upload_mode_$key"),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier.padding(horizontal = 10.dp),
-                        ) {
-                            Icon(
-                                if (key == "photo") Icons.Filled.Image else Icons.Filled.Videocam,
-                                contentDescription = label,
-                                tint = NoirTextPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(label, color = NoirTextPrimary, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                        }
-                    }
+            Surface(
+                color = CrimsonSoft,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, CrimsonPrimary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth().testTag("upload_video_only_badge"),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Videocam,
+                        contentDescription = "Short video only",
+                        tint = CrimsonPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Short Video Only (video/* · Max 3 min · 500 MB)",
+                        color = NoirTextPrimary,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         }
@@ -1210,35 +1206,33 @@ fun UploadVideoScreen(
                                 color = NoirTextPrimary,
                             )
                         }
-                        if (!isPhotoMode) {
-                            OutlinedButton(
-                                onClick = {
-                                    val granted = ContextCompat.checkSelfPermission(
-                                        context, Manifest.permission.CAMERA
-                                    ) == PackageManager.PERMISSION_GRANTED
-                                    if (granted) launchCameraCapture()
-                                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                },
-                                border = BorderStroke(1.dp, CrimsonPrimary),
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("pick_camera_button"),
-                            ) {
-                                Text(
-                                    "Camera",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = CrimsonPrimary,
-                                )
-                            }
+                        OutlinedButton(
+                            onClick = {
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) launchCameraCapture()
+                                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            },
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("pick_camera_button"),
+                        ) {
+                            Text(
+                                "Camera",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                color = CrimsonPrimary,
+                            )
                         }
                     }
                     OutlinedButton(
                         onClick = {
                             pickerLaunchError = null
                             MediaPickerHelper.safeLaunchPicker(
-                                action = { allFilesPicker.launch("*/*") },
+                                action = { allFilesPicker.launch("video/*") },
                                 onError = { pickerLaunchError = it },
                             )
                         },
@@ -1247,7 +1241,7 @@ fun UploadVideoScreen(
                     ) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = NoirTextSecondary, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Browse All Folders (Fix Missing Media)", color = NoirTextSecondary, maxLines = 1)
+                        Text("Browse Video Folders (video/*)", color = NoirTextSecondary, maxLines = 1)
                     }
                     Text(
                         MediaPickerHelper.PICKER_HELP_HINT,
@@ -1255,11 +1249,7 @@ fun UploadVideoScreen(
                         color = WarningAmber,
                     )
                     Text(
-                        if (isPhotoMode) {
-                            "Max photo size: 10 MB. Uploads go to Firebase Storage (when bucket is enabled & within free limits) with status: pending in Cloud Firestore."
-                        } else {
-                            "Max video length: 60 seconds · Max size: 100 MB. Videos longer than 60s are blocked. Uploads start with status: pending in Cloud Firestore."
-                        },
+                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB. Uploads directly to Cloudinary in 6 MB chunks with retry (never loads whole video into memory). Uploads start with status: pending in Cloud Firestore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )
@@ -1684,10 +1674,10 @@ fun UploadVideoScreen(
                                             posterKey = posterKey,
                                             downloadAllowed = downloadAllowed,
                                             videoUriHint = pickedUri?.toString().orEmpty(),
-                                            mediaType = mediaType,
+                                            mediaType = "video",
                                             mimeType = pickedMeta?.mimeType.orEmpty(),
                                             sizeBytes = pickedMeta?.sizeBytes ?: 0L,
-                                            durationSec = if (isPhotoMode) 0L else (pickedMeta?.durationSec ?: 0L),
+                                            durationSec = 0L,
                                             musicId = selectedMusic?.id.orEmpty(),
                                             songTitle = selectedMusic?.title.orEmpty(),
                                             singerName = selectedMusic?.singer.orEmpty(),
@@ -1720,7 +1710,7 @@ fun UploadVideoScreen(
                             stepNumber = 0,
                             stepTitle = "Upload button tapped",
                             status = "RUNNING",
-                            detail = "mediaType=$mediaType, uri=${pickedUri?.toString().orEmpty().take(120)}",
+                            detail = "mediaType=video, uri=${pickedUri?.toString().orEmpty().take(120)}",
                         )
                         vm.uploadVideo(
                             caption = caption,
@@ -1730,7 +1720,7 @@ fun UploadVideoScreen(
                             posterKey = posterKey,
                             downloadAllowed = downloadAllowed,
                             videoUriHint = pickedUri?.toString().orEmpty(),
-                            mediaType = mediaType,
+                            mediaType = "video",
                             mimeType = pickedMeta?.mimeType.orEmpty(),
                             sizeBytes = pickedMeta?.sizeBytes ?: 0L,
                             durationSec = 0L,

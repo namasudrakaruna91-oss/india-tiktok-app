@@ -157,7 +157,7 @@ object OwnerSystemPolicies {
             )
         }
         if (isVideo && sizeBytes > SeedCatalog.OWNER_MEDIA_MAX_VIDEO_BYTES) {
-            return Result.failure(IllegalArgumentException("Video exceeds 100 MB limit."))
+            return Result.failure(IllegalArgumentException("Video exceeds 500 MB limit."))
         }
         if (isImage && sizeBytes > SeedCatalog.OWNER_MEDIA_MAX_IMAGE_BYTES) {
             return Result.failure(IllegalArgumentException("Image exceeds 10 MB limit."))

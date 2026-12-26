@@ -110,6 +110,8 @@ service cloud.firestore {
         && (!('creatorDisplayName' in data) || (data.creatorDisplayName is string && data.creatorDisplayName.size() <= 60))
         && data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 500
         && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 1000))
+        && (!('secure_url' in data) || (data.secure_url is string && data.secure_url.size() <= 1000))
+        && (!('public_id' in data) || (data.public_id is string && data.public_id.size() <= 500))
         && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000))
         && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
         && (!('storageSynced' in data) || data.storageSynced is bool)
@@ -405,7 +407,7 @@ service cloud.firestore {
       return data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
         && data.mediaType in ['ad_video', 'promo_video', 'image', 'banner', 'other']
         && (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 80))
-        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 104857600
+        && data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288000
         && (!('localUriHint' in data) || (data.localUriHint is string && data.localUriHint.size() <= 1000))
         && (!('remoteUrl' in data) || (data.remoteUrl is string && data.remoteUrl.size() <= 1000))
         && (!('storagePath' in data) || (data.storagePath is string && data.storagePath.size() <= 500))
@@ -602,10 +604,10 @@ service cloud.firestore {
       allow create: if isValidId(videoId) && isSignedIn()
         && isValidVideo(incoming())
         && incoming().userId == request.auth.uid
-        && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 60))
+        && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 180))
         && (incoming().status in ['draft', 'pending'] || isOwnerAccount())
         && incoming().keys().hasAll(['userId', 'creatorUsername', 'caption', 'languageCode', 'category', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
+        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'secure_url', 'public_id', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(videoId) && isSignedIn() && isValidVideo(incoming())
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt

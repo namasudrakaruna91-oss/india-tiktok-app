@@ -108,6 +108,13 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                     sourceLabel = source,
                     readDuration = fallbackMime.startsWith("video/"),
                 )
+                val isImageSelection = meta.mimeType.trim().lowercase().startsWith("image/") ||
+                    MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)
+                if (isImageSelection) {
+                    pickedMeta = null
+                    validationError = com.example.data.FirebaseStorageHelper.VIDEO_ONLY_MESSAGE
+                    return@launch
+                }
                 val check = OwnerSystemPolicies.validateOwnerMediaFile(meta.fileName, meta.mimeType, meta.sizeBytes)
                 pickedMeta = meta
                 if (check.isFailure) {
@@ -125,13 +132,12 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
         }
     }
 
-    // Zero-permission Android Photo Picker with SAF OpenDocument / GetContent fallbacks
+    // Zero-permission Android video picker with SAF OpenDocument / GetContent video/* fallbacks
     val pickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val fallback = if (selectedType == "image" || selectedType == "banner") "image/jpeg" else "video/mp4"
-            acceptOwnerPickedUri(uri, fallback, "Gallery")
+            acceptOwnerPickedUri(uri, "video/mp4", "Gallery")
         }
     }
 
@@ -139,8 +145,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val fallback = if (selectedType == "image" || selectedType == "banner") "image/jpeg" else "video/mp4"
-            acceptOwnerPickedUri(uri, fallback, "Files")
+            acceptOwnerPickedUri(uri, "video/mp4", "Files")
         }
     }
 
@@ -148,8 +153,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            val fallback = if (selectedType == "image" || selectedType == "banner") "image/jpeg" else "video/mp4"
-            acceptOwnerPickedUri(uri, fallback, "All Files")
+            acceptOwnerPickedUri(uri, "video/mp4", "All Files")
         }
     }
 
@@ -161,7 +165,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
             Text("Owner Video & Media Upload", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Surface(color = CrimsonSoft, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(
-                    "Owner-only upload tool for Ad Videos, Promo Videos, Images, and Banners. All uploaded items default to INACTIVE until manually activated.\n\nHonest Storage Status: File metadata & local preview URI are saved in Firestore (OwnerMedia). Cross-device cloud video/image binary hosting requires enabling Firebase Storage in Firebase Console + storage.rules.",
+                    "Owner-only upload tool for Ad Videos and Promo Videos (video/* only — Sirf video upload hoga). All uploaded items default to INACTIVE until manually activated.\n\nHonest Storage Status: File metadata & local preview URI are saved in Firestore (OwnerMedia). Cross-device cloud video hosting requires enabling Firebase Storage in Firebase Console + storage.rules.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NoirTextPrimary,
                     modifier = Modifier.padding(12.dp),
@@ -177,14 +181,12 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                 modifier = Modifier.fillMaxWidth().testTag("owner_media_upload_card"),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("1. Select Media Category", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                    Text("1. Select Video Category", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             "ad_video" to "Ad Video",
                             "promo_video" to "Promo Video",
-                            "image" to "Image",
-                            "banner" to "Banner",
-                            "other" to "Other",
+                            "other" to "Other Video",
                         ).forEach { (key, label) ->
                             val sel = selectedType == key
                             Surface(
@@ -199,7 +201,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                         }
                     }
 
-                    Text("2. Pick File (Max 100 MB video / 10 MB image)", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                    Text("2. Pick Video (Max 500 MB · video/* only)", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = {
@@ -212,7 +214,7 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                                 } else {
                                     MediaPickerHelper.safeLaunchPicker(
                                         action = { openDocLauncher.launch(MediaPickerHelper.VIDEO_MIME_TYPES) },
-                                        fallbackAction = { allFilesLauncher.launch("*/*") },
+                                        fallbackAction = { allFilesLauncher.launch("video/*") },
                                         onError = { validationError = it },
                                     )
                                 }
@@ -224,59 +226,15 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                         }
                         OutlinedButton(
                             onClick = {
-                                if (MediaPickerHelper.isSystemPhotoPickerAvailable(context)) {
-                                    MediaPickerHelper.safeLaunchPicker(
-                                        action = { pickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                        fallbackAction = { openDocLauncher.launch(MediaPickerHelper.PHOTO_MIME_TYPES) },
-                                        onError = { validationError = it },
-                                    )
-                                } else {
-                                    MediaPickerHelper.safeLaunchPicker(
-                                        action = { openDocLauncher.launch(MediaPickerHelper.PHOTO_MIME_TYPES) },
-                                        fallbackAction = { allFilesLauncher.launch("*/*") },
-                                        onError = { validationError = it },
-                                    )
-                                }
-                            },
-                            border = BorderStroke(1.dp, InfoBlue),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_pick_image_button"),
-                        ) {
-                            Text("Select Image", color = InfoBlue, maxLines = 1)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = {
                                 MediaPickerHelper.safeLaunchPicker(
                                     action = { openDocLauncher.launch(MediaPickerHelper.VIDEO_MIME_TYPES) },
-                                    fallbackAction = { allFilesLauncher.launch("*/*") },
+                                    fallbackAction = { allFilesLauncher.launch("video/*") },
                                     onError = { validationError = it },
                                 )
                             },
                             border = BorderStroke(1.dp, NoirBorder),
                             modifier = Modifier.weight(1f).height(48.dp).testTag("owner_pick_video_files_button"),
                         ) { Text("Video Files", color = NoirTextSecondary, maxLines = 1) }
-                        OutlinedButton(
-                            onClick = {
-                                MediaPickerHelper.safeLaunchPicker(
-                                    action = { openDocLauncher.launch(MediaPickerHelper.PHOTO_MIME_TYPES) },
-                                    fallbackAction = { allFilesLauncher.launch("*/*") },
-                                    onError = { validationError = it },
-                                )
-                            },
-                            border = BorderStroke(1.dp, NoirBorder),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_pick_image_files_button"),
-                        ) { Text("Image Files", color = NoirTextSecondary, maxLines = 1) }
-                        OutlinedButton(
-                            onClick = {
-                                MediaPickerHelper.safeLaunchPicker(
-                                    action = { allFilesLauncher.launch("*/*") },
-                                    onError = { validationError = it },
-                                )
-                            },
-                            border = BorderStroke(1.dp, NoirBorder),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_pick_all_files_button"),
-                        ) { Text("All Files", color = NoirTextSecondary, maxLines = 1) }
                     }
                     Text(MediaPickerHelper.PICKER_HELP_HINT, style = MaterialTheme.typography.labelSmall, color = WarningAmber)
 
