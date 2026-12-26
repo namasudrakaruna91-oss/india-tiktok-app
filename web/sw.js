@@ -40,8 +40,8 @@ self.addEventListener("fetch", (event) => {
 
   // Never intercept Firebase, Google Auth, Cloudinary, iTunes, or video byte-range requests
   const isExternal = url.origin !== self.location.origin;
-  const isVideo = req.headers.has("range") || url.pathname.endsWith(".mp4") || url.pathname.endsWith(".webm") || url.pathname.endsWith(".mov");
-  if (isExternal || isVideo) return;
+  const isVideoOrApk = req.headers.has("range") || url.pathname.endsWith(".mp4") || url.pathname.endsWith(".webm") || url.pathname.endsWith(".mov") || url.pathname.endsWith(".apk");
+  if (isExternal || isVideoOrApk) return;
 
   event.respondWith(
     caches.match(req).then((cached) => {
