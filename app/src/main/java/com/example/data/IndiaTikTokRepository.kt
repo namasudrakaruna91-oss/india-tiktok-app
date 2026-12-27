@@ -2304,14 +2304,14 @@ class IndiaTikTokRepository(
         }
         val cleanName = versionName.trim().take(40)
         val cleanMsg = updateMessage.trim().take(1000)
-        val cleanUrl = downloadUrl.trim().take(600)
+        val cleanUrl = downloadUrl.trim().take(600).ifEmpty { AppUpdateAndRoleHelper.DEFAULT_APK_DOWNLOAD_URL }
         if (cleanName.isEmpty()) {
             return Result.failure(IllegalArgumentException("Version name is required (for example 1.2.0)."))
         }
         if (versionCode < 0L) {
             return Result.failure(IllegalArgumentException("Version code must be 0 or greater."))
         }
-        if (cleanUrl.isNotEmpty() && !AppUpdateAndRoleHelper.isValidDownloadUrl(cleanUrl)) {
+        if (!AppUpdateAndRoleHelper.isValidDownloadUrl(cleanUrl)) {
             return Result.failure(IllegalArgumentException("Download URL must start with https:// or http://"))
         }
         return try {

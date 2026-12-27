@@ -33,6 +33,7 @@ import {
   FIREBASE_CONFIG,
   FIRESTORE_DATABASE_ID,
   OWNER_EMAIL,
+  DEFAULT_APK_DOWNLOAD_URL,
   CATEGORIES,
   LANGUAGES,
   ITUNES_SEARCH_URL,
@@ -147,18 +148,20 @@ function getAllFeedVideos() {
 async function loadLatestApkDownloadLink() {
   const btn = $("download-apk-btn");
   if (!btn) return;
+  let targetUrl = DEFAULT_APK_DOWNLOAD_URL;
   try {
     const snap = await getDoc(doc(db, "AppUpdateConfig", "latest"));
     const remoteUrl = snap.exists() ? String(snap.data()?.downloadUrl || "").trim() : "";
     if (/^https?:\/\//i.test(remoteUrl)) {
-      btn.href = remoteUrl;
-      btn.removeAttribute("download");
-      btn.target = "_blank";
-      btn.rel = "noopener";
+      targetUrl = remoteUrl;
     }
   } catch {
-    // Keep existing fallback href
+    // Use default GitHub Release APK URL
   }
+  btn.href = targetUrl;
+  btn.removeAttribute("download");
+  btn.target = "_blank";
+  btn.rel = "noopener";
 }
 
 function registerServiceWorker() {

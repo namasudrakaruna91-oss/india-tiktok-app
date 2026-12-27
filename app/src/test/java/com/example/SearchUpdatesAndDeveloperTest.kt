@@ -197,6 +197,22 @@ class SearchUpdatesAndDeveloperTest {
 
         assertTrue(AppUpdateAndRoleHelper.isValidDownloadUrl("https://github.com/org/repo/releases"))
         assertFalse(AppUpdateAndRoleHelper.isValidDownloadUrl("javascript:alert(1)"))
+        assertEquals(
+            AppUpdateAndRoleHelper.DEFAULT_APK_DOWNLOAD_URL,
+            AppUpdateAndRoleHelper.resolveDownloadUrl(""),
+        )
+        assertEquals(
+            AppUpdateAndRoleHelper.DEFAULT_APK_DOWNLOAD_URL,
+            AppUpdateAndRoleHelper.resolveDownloadUrl("invalid"),
+        )
+        assertEquals(
+            "https://example.com/custom.apk",
+            AppUpdateAndRoleHelper.resolveDownloadUrl("https://example.com/custom.apk"),
+        )
+        assertEquals(
+            AppUpdateAndRoleHelper.DEFAULT_APK_DOWNLOAD_URL,
+            AppUpdateConfigRecord().downloadUrl,
+        )
     }
 
     @Test

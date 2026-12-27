@@ -220,7 +220,7 @@
     </section>
 
     <section class="actions">
-      <a id="download-apk-btn" class="btn btn-primary" href="./downloads/kabrazo.apk" download="KABRAZO.apk">
+      <a id="download-apk-btn" class="btn btn-primary" href="https://github.com/namasudrakaruna91-oss/india-tiktok-app/releases/latest/download/KABRAZO.apk" target="_blank" rel="noopener">
         Download KABRAZO APK
       </a>
       <a id="open-app-btn" class="btn btn-secondary" href="indiatiktok://watch">
@@ -246,6 +246,7 @@
     import {
       FIREBASE_CONFIG,
       FIRESTORE_DATABASE_ID,
+      DEFAULT_APK_DOWNLOAD_URL,
       PREVIEW_VIDEOS,
       resolvePoster,
     } from "./js/config.js";
@@ -265,27 +266,20 @@
     const shareNoteEl = document.getElementById("share-note");
 
     async function resolveLatestApkButton(db) {
+      let targetUrl = DEFAULT_APK_DOWNLOAD_URL;
       try {
         const updateSnap = await getDoc(doc(db, "AppUpdateConfig", "latest"));
         const remoteUrl = updateSnap.exists() ? safeHttpUrl(updateSnap.data()?.downloadUrl) : "";
         if (remoteUrl) {
-          downloadApkBtn.href = remoteUrl;
-          downloadApkBtn.removeAttribute("download");
-          downloadApkBtn.target = "_blank";
-          downloadApkBtn.rel = "noopener";
-          return;
+          targetUrl = remoteUrl;
         }
       } catch (err) {
         console.warn("AppUpdateConfig lookup skipped:", err);
       }
-      try {
-        const probe = await fetch("./downloads/kabrazo.apk", { method: "HEAD" });
-        if (!probe.ok) {
-          shareNoteEl.textContent = "APK download link has not been set yet. Owner can add the GitHub Release APK URL in Owner Control Center → App Updates.";
-        }
-      } catch {
-        // Keep default fallback link
-      }
+      downloadApkBtn.href = targetUrl;
+      downloadApkBtn.removeAttribute("download");
+      downloadApkBtn.target = "_blank";
+      downloadApkBtn.rel = "noopener";
     }
 
     function safeHttpUrl(raw) {

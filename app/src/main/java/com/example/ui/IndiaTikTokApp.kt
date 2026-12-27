@@ -748,17 +748,13 @@ private fun AuthenticatedShell(
             confirmButton = {
                 Button(
                     onClick = {
-                        val url = updateToShow.downloadUrl.trim()
-                        if (AppUpdateAndRoleHelper.isValidDownloadUrl(url)) {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                appContext.startActivity(intent)
-                            }.onFailure { err ->
-                                vm.showFeedbackMessage("Could not open update link: ${err.localizedMessage ?: "No browser app found."}")
-                            }
-                        } else {
-                            vm.showFeedbackMessage("Update link has not been configured yet by the Owner.")
+                        val url = AppUpdateAndRoleHelper.resolveDownloadUrl(updateToShow.downloadUrl)
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            appContext.startActivity(intent)
+                        }.onFailure { err ->
+                            vm.showFeedbackMessage("Could not open update link: ${err.localizedMessage ?: "No browser app found."}")
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),

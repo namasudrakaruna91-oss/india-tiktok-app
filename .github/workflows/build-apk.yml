@@ -8,7 +8,7 @@ on:
       - master
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -165,3 +165,26 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish KABRAZO.apk to GitHub Release (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_PATH="$RUNNER_TEMP/KABRAZO.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_PATH"
+          RELEASE_NOTES="Latest KABRAZO Android APK built from ${GITHUB_SHA::7} on $(date -u +'%Y-%m-%d %H:%M UTC')."
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK_PATH" --clobber
+            gh release edit latest \
+              --title "KABRAZO Latest APK" \
+              --latest \
+              --notes "$RELEASE_NOTES"
+          else
+            gh release create latest "$APK_PATH" \
+              --title "KABRAZO Latest APK" \
+              --latest \
+              --target "$GITHUB_SHA" \
+              --notes "$RELEASE_NOTES"
+          fi
+          echo "Direct APK URL: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/KABRAZO.apk"
+

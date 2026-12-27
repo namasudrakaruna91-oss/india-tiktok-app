@@ -65,10 +65,18 @@ object AppUpdateAndRoleHelper {
         return if (config.mandatory) true else !optionalDismissedThisSession
     }
 
+    const val DEFAULT_APK_DOWNLOAD_URL =
+        "https://github.com/namasudrakaruna91-oss/india-tiktok-app/releases/latest/download/KABRAZO.apk"
+
     fun isValidDownloadUrl(url: String): Boolean {
         val clean = url.trim()
         return clean.startsWith("https://", ignoreCase = true) ||
             clean.startsWith("http://", ignoreCase = true)
+    }
+
+    fun resolveDownloadUrl(rawUrl: String?): String {
+        val clean = rawUrl?.trim().orEmpty()
+        return if (isValidDownloadUrl(clean)) clean else DEFAULT_APK_DOWNLOAD_URL
     }
 
     fun normalizeDeveloperInput(raw: String): String =

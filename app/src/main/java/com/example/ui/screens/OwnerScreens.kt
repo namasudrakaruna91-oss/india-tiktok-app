@@ -72,6 +72,7 @@ import com.example.ui.screens.owner.OwnerMusicManagementTab
 import com.example.ui.screens.owner.OwnerReportsTab
 import com.example.ui.screens.owner.OwnerSecurityTab
 import com.example.ui.screens.owner.OwnerUsersAndCreatorsTab
+import com.example.ui.util.AppUpdateAndRoleHelper
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.NoirBackground
@@ -814,7 +815,9 @@ private fun OwnerUpdatesTab(vm: AppViewModel) {
         mutableStateOf(currentUpdate?.updateMessage.orEmpty())
     }
     var downloadUrl by remember(currentUpdate) {
-        mutableStateOf(currentUpdate?.downloadUrl.orEmpty())
+        mutableStateOf(
+            currentUpdate?.downloadUrl.orEmpty().ifBlank { AppUpdateAndRoleHelper.DEFAULT_APK_DOWNLOAD_URL }
+        )
     }
     var mandatory by remember(currentUpdate) {
         mutableStateOf(currentUpdate?.mandatory == true)
@@ -900,7 +903,7 @@ private fun OwnerUpdatesTab(vm: AppViewModel) {
                     NoirInputField(
                         value = downloadUrl,
                         onValueChange = { downloadUrl = it },
-                        labelText = "Download Link (https://... APK or Store URL)",
+                        labelText = "Download Link (leave blank for default KABRAZO.apk release)",
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("owner_update_url"),
                     )
@@ -1005,9 +1008,11 @@ private fun OwnerUpdatesTab(vm: AppViewModel) {
                         if (cfg.updateMessage.isNotBlank()) {
                             Text("Message: ${cfg.updateMessage}", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
                         }
-                        if (cfg.downloadUrl.isNotBlank()) {
-                            Text("URL: ${cfg.downloadUrl}", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
-                        }
+                        Text(
+                            "URL: ${AppUpdateAndRoleHelper.resolveDownloadUrl(cfg.downloadUrl)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextMuted,
+                        )
                     }
                 }
             }

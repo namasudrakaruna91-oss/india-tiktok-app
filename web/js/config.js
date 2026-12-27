@@ -16,6 +16,8 @@ export const FIRESTORE_DATABASE_ID =
 export const OWNER_EMAIL = "namasudrakaruna2@gmail.com";
 export const OWNER_DISPLAY_NAME = "Karuna.777";
 export const APP_VERSION = "v18";
+export const DEFAULT_APK_DOWNLOAD_URL =
+  "https://github.com/namasudrakaruna91-oss/india-tiktok-app/releases/latest/download/KABRAZO.apk";
 
 export const CLOUDINARY = {
   cloudName: "qjgj6a3a",

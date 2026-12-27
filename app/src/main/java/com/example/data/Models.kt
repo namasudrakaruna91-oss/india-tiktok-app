@@ -685,7 +685,7 @@ data class AppUpdateConfigRecord(
     val latestVersionCode: Long = 1L,
     val latestVersionName: String = "1.0.0",
     val updateMessage: String = "",
-    val downloadUrl: String = "",
+    val downloadUrl: String = "https://github.com/namasudrakaruna91-oss/india-tiktok-app/releases/latest/download/KABRAZO.apk",
     val mandatory: Boolean = false,
     val enabled: Boolean = true,
     val updatedByUid: String = "",
