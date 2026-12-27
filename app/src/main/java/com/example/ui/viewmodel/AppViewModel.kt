@@ -235,12 +235,41 @@ class AppViewModel(
         _optimisticLikeCounts,
         _optimisticCommentDeltas,
     ) { state, flaggedIds, viewBaselines, likeCounts, commentDeltas ->
-        val remote = (state as? UiState.Success)?.data.orEmpty().filter { it.status == "approved" }
-        val safeRemote = FeedAndSocialHelpers.deduplicateVideos(remote)
-            .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) }
-        val withViews = FeedAndSocialHelpers.applySessionViewBoost(safeRemote, viewBaselines)
-        val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
-        FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas)
+        when (state) {
+            is UiState.Loading -> {
+                android.util.Log.d("KabrazoFeed", "feedVideos: loading approved videos from Firestore...")
+                emptyList()
+            }
+            is UiState.Error -> {
+                android.util.Log.w("KabrazoFeed", "feedVideos: Firestore error=${state.message}")
+                emptyList()
+            }
+            is UiState.Success -> {
+                val rawList = state.data
+                val approvedOnly = rawList.filter { it.status.trim().equals("approved", ignoreCase = true) }
+                val deduped = FeedAndSocialHelpers.deduplicateVideos(approvedOnly)
+                val safeRemote = deduped.filter { video ->
+                    val safe = AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(video, flaggedIds)
+                    if (!safe) {
+                        android.util.Log.d(
+                            "KabrazoFeed",
+                            "feedVideos filtered out id=${video.id} copyright=${video.copyrightStatus} caption=${video.caption.take(40)}",
+                        )
+                    }
+                    safe
+                }.sortedWith(
+                    compareByDescending<VideoRecord> { it.createdAt?.toDate()?.time ?: 0L }
+                        .thenByDescending { it.id },
+                )
+                android.util.Log.d(
+                    "KabrazoFeed",
+                    "feedVideos summary: raw=${rawList.size}, approved=${approvedOnly.size}, deduped=${deduped.size}, final=${safeRemote.size}, ids=${safeRemote.map { it.id }}",
+                )
+                val withViews = FeedAndSocialHelpers.applySessionViewBoost(safeRemote, viewBaselines)
+                val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
+                FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas)
+            }
+        }
     }
         .stateIn(
             viewModelScope,
@@ -510,10 +539,11 @@ class AppViewModel(
             return
         }
         searchOnlineMusic(
-            rawQuery = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_QUERY,
+            rawQuery = "",
             immediate = true,
             languageCode = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_CODE,
             languageName = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_NAME,
+            useLanguageFallbacks = true,
         )
     }
 
@@ -522,11 +552,16 @@ class AppViewModel(
         immediate: Boolean = false,
         languageCode: String = "",
         languageName: String = "",
+        useLanguageFallbacks: Boolean = false,
     ) {
         val clean = rawQuery.trim()
         val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
         val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
-        val effectiveDisplay = clean.ifBlank { cleanLangName }
+        val effectiveDisplay = if (useLanguageFallbacks && cleanLangName.isNotEmpty()) {
+            cleanLangName
+        } else {
+            clean.ifBlank { cleanLangName }
+        }
         onlineMusicSearchJob?.cancel()
         if (effectiveDisplay.isEmpty()) {
             _onlineMusicSearchState.value = MusicSearchUiState.Idle
@@ -549,6 +584,7 @@ class AppViewModel(
                     rawQuery = clean,
                     languageCode = cleanLangCode,
                     languageName = cleanLangName,
+                    useLanguageFallbacks = useLanguageFallbacks,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -1231,6 +1267,8 @@ class AppViewModel(
         songTitle: String = _selectedMusicForUpload.value?.title.orEmpty(),
         singerName: String = _selectedMusicForUpload.value?.singer.orEmpty(),
         musicPreviewUrl: String = _selectedMusicForUpload.value?.audioUrl.orEmpty(),
+        musicClipStartSec: Long = _selectedMusicForUpload.value?.clipStartSec ?: 0L,
+        musicClipDurationSec: Long = _selectedMusicForUpload.value?.clipDurationSec ?: 0L,
         fileName: String = "",
         context: Context? = null,
     ) {
@@ -1396,6 +1434,8 @@ class AppViewModel(
                     songTitle = songTitle,
                     singerName = singerName,
                     musicPreviewUrl = musicPreviewUrl,
+                    musicClipStartSec = musicClipStartSec,
+                    musicClipDurationSec = musicClipDurationSec,
                     onProgress = { progress, stage ->
                         _uploadState.value = UploadState.Uploading(progress = progress, stage = stage)
                     },

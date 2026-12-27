@@ -135,6 +135,7 @@ import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
 import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MediaPickerHelper
+import com.example.ui.util.MusicClipHelper
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.ResolvedMediaMeta
 import com.example.ui.util.formatDurationSeconds
@@ -1346,8 +1347,11 @@ fun UploadVideoScreen(
                                 )
                                 Text(
                                     text = if (activeMusic != null) {
-                                        val dur = if (activeMusic.durationSec > 0L) " · ${formatDurationSeconds(activeMusic.durationSec)}" else ""
-                                        "${activeMusic.singer} · ${activeMusic.languageName.ifBlank { activeMusic.languageCode }}$dur"
+                                        val clipBadge = MusicClipHelper.formatClipBadge(
+                                            startSec = activeMusic.clipStartSec,
+                                            durationSec = activeMusic.clipDurationSec,
+                                        )
+                                        "${activeMusic.singer} · ${activeMusic.languageName.ifBlank { activeMusic.languageCode }} · $clipBadge"
                                     } else {
                                         "Choose an authorized song from the Music Library"
                                     },
@@ -1734,6 +1738,8 @@ fun UploadVideoScreen(
                                             songTitle = selectedMusic?.title.orEmpty(),
                                             singerName = selectedMusic?.singer.orEmpty(),
                                             musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
+                                            musicClipStartSec = selectedMusic?.clipStartSec ?: 0L,
+                                            musicClipDurationSec = selectedMusic?.clipDurationSec ?: 0L,
                                             fileName = pickedMeta?.fileName.orEmpty(),
                                             context = context.applicationContext,
                                         )
@@ -1780,6 +1786,8 @@ fun UploadVideoScreen(
                             songTitle = selectedMusic?.title.orEmpty(),
                             singerName = selectedMusic?.singer.orEmpty(),
                             musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
+                            musicClipStartSec = selectedMusic?.clipStartSec ?: 0L,
+                            musicClipDurationSec = selectedMusic?.clipDurationSec ?: 0L,
                             fileName = pickedMeta?.fileName.orEmpty(),
                             context = appCtx,
                         )

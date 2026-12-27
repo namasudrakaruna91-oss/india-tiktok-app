@@ -6,7 +6,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import com.example.R
 import com.example.data.MusicTrackRecord
-import com.example.data.SeedCatalog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,12 +17,84 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+data class MusicClipWindow(
+    val startMs: Long,
+    val durationMs: Long,
+    val endMs: Long,
+    val maxStartSec: Long,
+    val isTrimmed: Boolean,
+)
+
+/**
+ * Pure helper for short trending song clip windows (15s, 30s, 60s) used across Pick Music
+ * preview, in-app camera recording, upload persistence, and feed playback.
+ */
+object MusicClipHelper {
+    val CLIP_DURATION_OPTIONS_SEC: List<Long> = listOf(15L, 30L, 60L)
+    const val DEFAULT_CLIP_DURATION_SEC: Long = 30L
+
+    fun computeClipWindow(
+        trackDurationMs: Long,
+        requestedStartSec: Long,
+        requestedDurationSec: Long,
+    ): MusicClipWindow {
+        val safeRequestedDurSec = requestedDurationSec.takeIf { it > 0L } ?: DEFAULT_CLIP_DURATION_SEC
+        val requestedDurMs = safeRequestedDurSec * 1000L
+        val safeRequestedStartMs = (requestedStartSec.coerceAtLeast(0L)) * 1000L
+
+        if (trackDurationMs <= 0L) {
+            return MusicClipWindow(
+                startMs = safeRequestedStartMs,
+                durationMs = requestedDurMs,
+                endMs = safeRequestedStartMs + requestedDurMs,
+                maxStartSec = 0L,
+                isTrimmed = true,
+            )
+        }
+
+        val effectiveDurMs = requestedDurMs.coerceAtMost(trackDurationMs).coerceAtLeast(1_000L.coerceAtMost(trackDurationMs))
+        val maxStartMs = (trackDurationMs - effectiveDurMs).coerceAtLeast(0L)
+        val effectiveStartMs = safeRequestedStartMs.coerceIn(0L, maxStartMs)
+        val effectiveEndMs = (effectiveStartMs + effectiveDurMs).coerceAtMost(trackDurationMs)
+        val isTrimmed = effectiveStartMs > 0L || effectiveEndMs < trackDurationMs - 200L
+        return MusicClipWindow(
+            startMs = effectiveStartMs,
+            durationMs = (effectiveEndMs - effectiveStartMs).coerceAtLeast(0L),
+            endMs = effectiveEndMs,
+            maxStartSec = (maxStartMs / 1000L).coerceAtLeast(0L),
+            isTrimmed = isTrimmed,
+        )
+    }
+
+    fun effectiveClipDurationSec(track: MusicTrackRecord): Long {
+        if (track.clipDurationSec > 0L) return track.clipDurationSec
+        return DEFAULT_CLIP_DURATION_SEC
+    }
+
+    fun formatClipBadge(startSec: Long, durationSec: Long): String {
+        val safeDur = if (durationSec > 0L) durationSec else DEFAULT_CLIP_DURATION_SEC
+        val safeStart = startSec.coerceAtLeast(0L)
+        return if (safeStart > 0L) {
+            "${formatDurationSeconds(safeStart)}–${formatDurationSeconds(safeStart + safeDur)} (${safeDur}s)"
+        } else {
+            "${safeDur}s clip"
+        }
+    }
+
+    fun formatSongRowClipLabel(track: MusicTrackRecord): String {
+        val clipSec = effectiveClipDurationSec(track)
+        return "${clipSec}s clip"
+    }
+}
+
 data class MusicPlaybackState(
     val activeTrackId: String = "",
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val clipStartMs: Long = 0L,
+    val clipEndMs: Long = 0L,
     val error: String? = null,
 )
 
@@ -38,6 +109,7 @@ fun formatDurationMs(millis: Long): String = formatDurationSeconds(millis / 1000
 
 /**
  * Lifecycle-safe streaming/local/bundled audio preview player backed by Android [MediaPlayer].
+ * Supports playing and looping only a selected clip segment ([clipStartMs], [clipDurationMs]).
  * Always call [release] inside a Compose DisposableEffect when the screen leaves composition.
  */
 class MusicPreviewPlayer(
@@ -79,11 +151,21 @@ class MusicPreviewPlayer(
     private var progressJob: Job? = null
     private var currentUrl: String = ""
     private var shouldLoop: Boolean = false
+    private var activeClipStartMs: Long = 0L
+    private var activeClipEndMs: Long = 0L
+    private var activeClipRequestedDurationMs: Long = 0L
 
     private val _state = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = _state.asStateFlow()
 
-    fun togglePlayPause(trackId: String, audioUrl: String, fallbackDurationSec: Long = 0L) {
+    fun togglePlayPause(
+        trackId: String,
+        audioUrl: String,
+        fallbackDurationSec: Long = 0L,
+        clipStartMs: Long = 0L,
+        clipDurationMs: Long = 0L,
+        loop: Boolean = false,
+    ) {
         try {
             val current = _state.value
             val trimmedUrl = audioUrl.trim()
@@ -95,7 +177,9 @@ class MusicPreviewPlayer(
                 return
             }
 
-            if (current.activeTrackId == trackId && currentUrl == trimmedUrl && mediaPlayer != null) {
+            val sameClip = activeClipStartMs == clipStartMs.coerceAtLeast(0L) &&
+                activeClipRequestedDurationMs == clipDurationMs.coerceAtLeast(0L)
+            if (current.activeTrackId == trackId && currentUrl == trimmedUrl && sameClip && mediaPlayer != null) {
                 if (current.isBuffering) return
                 if (current.isPlaying) {
                     pause()
@@ -105,7 +189,14 @@ class MusicPreviewPlayer(
                 return
             }
 
-            play(trackId, trimmedUrl, fallbackDurationSec)
+            play(
+                trackId = trackId,
+                audioUrl = trimmedUrl,
+                fallbackDurationSec = fallbackDurationSec,
+                loop = loop,
+                clipStartMs = clipStartMs,
+                clipDurationMs = clipDurationMs,
+            )
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             stopInternal()
@@ -121,10 +212,18 @@ class MusicPreviewPlayer(
         audioUrl: String,
         fallbackDurationSec: Long = 0L,
         loop: Boolean = false,
+        clipStartMs: Long = 0L,
+        clipDurationMs: Long = 0L,
     ) {
         stopInternal()
         currentUrl = audioUrl.trim()
         shouldLoop = loop
+        val safeReqStartMs = clipStartMs.coerceAtLeast(0L)
+        val safeReqDurMs = clipDurationMs.coerceAtLeast(0L)
+        activeClipStartMs = safeReqStartMs
+        activeClipRequestedDurationMs = safeReqDurMs
+        activeClipEndMs = if (safeReqDurMs > 0L) safeReqStartMs + safeReqDurMs else 0L
+
         if (currentUrl.isEmpty()) {
             _state.value = MusicPlaybackState(
                 activeTrackId = trackId,
@@ -138,8 +237,10 @@ class MusicPreviewPlayer(
             activeTrackId = trackId,
             isPlaying = false,
             isBuffering = true,
-            positionMs = 0L,
+            positionMs = safeReqStartMs,
             durationMs = initialDurationMs,
+            clipStartMs = safeReqStartMs,
+            clipEndMs = activeClipEndMs,
             error = null,
         )
 
@@ -175,12 +276,31 @@ class MusicPreviewPlayer(
                 try {
                     if (mediaPlayer !== player) return@setOnPreparedListener
                     val resolvedDuration = player.duration.toLong().takeIf { it > 0L } ?: initialDurationMs
-                    player.isLooping = shouldLoop
+                    if (safeReqDurMs > 0L || safeReqStartMs > 0L) {
+                        val window = MusicClipHelper.computeClipWindow(
+                            trackDurationMs = resolvedDuration,
+                            requestedStartSec = safeReqStartMs / 1000L,
+                            requestedDurationSec = if (safeReqDurMs > 0L) safeReqDurMs / 1000L else MusicClipHelper.DEFAULT_CLIP_DURATION_SEC,
+                        )
+                        activeClipStartMs = window.startMs
+                        activeClipEndMs = window.endMs
+                    } else {
+                        activeClipStartMs = 0L
+                        activeClipEndMs = resolvedDuration
+                    }
+                    val hasCustomClip = activeClipStartMs > 0L || (activeClipEndMs in 1L until (resolvedDuration - 200L))
+                    player.isLooping = shouldLoop && !hasCustomClip
+                    if (activeClipStartMs > 0L) {
+                        runCatching { player.seekTo(activeClipStartMs.toInt()) }
+                    }
                     player.start()
                     _state.value = _state.value.copy(
                         isPlaying = true,
                         isBuffering = false,
+                        positionMs = activeClipStartMs,
                         durationMs = resolvedDuration,
+                        clipStartMs = activeClipStartMs,
+                        clipEndMs = activeClipEndMs,
                         error = null,
                     )
                     startProgressLoop()
@@ -195,16 +315,16 @@ class MusicPreviewPlayer(
             mp.setOnCompletionListener { player ->
                 try {
                     if (mediaPlayer !== player) return@setOnCompletionListener
+                    val restartPos = activeClipStartMs.coerceAtLeast(0L)
                     if (shouldLoop) {
                         runCatching {
-                            player.isLooping = true
-                            player.seekTo(0)
+                            player.seekTo(restartPos.toInt())
                             player.start()
                         }
                         _state.value = _state.value.copy(
                             isPlaying = true,
                             isBuffering = false,
-                            positionMs = 0L,
+                            positionMs = restartPos,
                             error = null,
                         )
                         startProgressLoop()
@@ -214,9 +334,9 @@ class MusicPreviewPlayer(
                     _state.value = _state.value.copy(
                         isPlaying = false,
                         isBuffering = false,
-                        positionMs = 0L,
+                        positionMs = restartPos,
                     )
-                    try { player.seekTo(0) } catch (_: Throwable) {}
+                    runCatching { player.seekTo(restartPos.toInt()) }
                 } catch (_: Throwable) {
                 }
             }
@@ -258,7 +378,13 @@ class MusicPreviewPlayer(
     fun resume() {
         mediaPlayer?.let { mp ->
             try {
-                mp.isLooping = shouldLoop
+                val resolvedDuration = runCatching { mp.duration.toLong() }.getOrDefault(0L)
+                val hasCustomClip = activeClipStartMs > 0L || (activeClipEndMs in 1L until (resolvedDuration - 200L))
+                mp.isLooping = shouldLoop && !hasCustomClip
+                val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                if (activeClipEndMs > activeClipStartMs && (pos < activeClipStartMs || pos >= activeClipEndMs - 150L)) {
+                    runCatching { mp.seekTo(activeClipStartMs.toInt()) }
+                }
                 mp.start()
                 _state.value = _state.value.copy(isPlaying = true, isBuffering = false, error = null)
                 startProgressLoop()
@@ -274,7 +400,9 @@ class MusicPreviewPlayer(
     fun seekTo(positionMs: Long) {
         val player = mediaPlayer ?: return
         val max = _state.value.durationMs.coerceAtLeast(0L)
-        val target = positionMs.coerceIn(0L, if (max > 0L) max else positionMs.coerceAtLeast(0L))
+        val minBound = activeClipStartMs.coerceAtLeast(0L)
+        val maxBound = if (activeClipEndMs > minBound) activeClipEndMs else if (max > 0L) max else positionMs.coerceAtLeast(0L)
+        val target = positionMs.coerceIn(minBound, maxBound.coerceAtLeast(minBound))
         try {
             player.seekTo(target.toInt())
             _state.value = _state.value.copy(positionMs = target)
@@ -296,15 +424,25 @@ class MusicPreviewPlayer(
         stopProgressLoop()
         currentUrl = ""
         shouldLoop = false
+        activeClipStartMs = 0L
+        activeClipEndMs = 0L
+        activeClipRequestedDurationMs = 0L
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
-            try {
-                if (mp.isPlaying) mp.stop()
-            } catch (_: Throwable) {
-            }
-            try { mp.reset() } catch (_: Throwable) {}
-            try { mp.release() } catch (_: Throwable) {}
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnCompletionListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            Thread {
+                runCatching {
+                    if (mp.isPlaying) mp.stop()
+                }
+                runCatching { mp.reset() }
+                runCatching { mp.release() }
+            }.apply {
+                isDaemon = true
+                name = "kabrazo-audio-release"
+            }.start()
         }
     }
 
@@ -316,11 +454,38 @@ class MusicPreviewPlayer(
                     val mp = mediaPlayer ?: break
                     val pos = try { mp.currentPosition.toLong() } catch (_: Throwable) { 0L }
                     val dur = try { mp.duration.toLong() } catch (_: Throwable) { _state.value.durationMs }
-                    _state.value = _state.value.copy(
-                        positionMs = pos.coerceAtLeast(0L),
-                        durationMs = dur.takeIf { it > 0L } ?: _state.value.durationMs,
-                    )
-                    delay(250L)
+                    val clipStart = activeClipStartMs.coerceAtLeast(0L)
+                    val clipEnd = activeClipEndMs
+                    if (clipEnd > clipStart && pos >= clipEnd - 120L) {
+                        if (shouldLoop) {
+                            runCatching {
+                                mp.seekTo(clipStart.toInt())
+                                if (!mp.isPlaying) mp.start()
+                            }
+                            _state.value = _state.value.copy(
+                                positionMs = clipStart,
+                                durationMs = dur.takeIf { it > 0L } ?: _state.value.durationMs,
+                            )
+                        } else {
+                            runCatching {
+                                if (mp.isPlaying) mp.pause()
+                                mp.seekTo(clipStart.toInt())
+                            }
+                            _state.value = _state.value.copy(
+                                isPlaying = false,
+                                isBuffering = false,
+                                positionMs = clipStart,
+                                durationMs = dur.takeIf { it > 0L } ?: _state.value.durationMs,
+                            )
+                            break
+                        }
+                    } else {
+                        _state.value = _state.value.copy(
+                            positionMs = pos.coerceAtLeast(0L),
+                            durationMs = dur.takeIf { it > 0L } ?: _state.value.durationMs,
+                        )
+                    }
+                    delay(if (clipEnd > clipStart) 150L else 250L)
                 }
             } catch (e: CancellationException) {
                 throw e

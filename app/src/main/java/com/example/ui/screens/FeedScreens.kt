@@ -26,6 +26,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -236,6 +238,14 @@ fun VerticalFeedScreen(
         }
     }
 
+    // Log feed list size and active pager state for scroll debugging
+    LaunchedEffect(safeVideos.size, pagerState.currentPage, pagerState.pageCount, autoScrollEnabled, initialVideoId) {
+        android.util.Log.d(
+            "KabrazoFeed",
+            "VerticalFeedScreen: videos=${safeVideos.size}, pageCount=${pagerState.pageCount}, currentPage=${pagerState.currentPage}, autoScroll=$autoScrollEnabled, initialVideoId=$initialVideoId, ids=${safeVideos.map { it.id }}",
+        )
+    }
+
     // Trigger incremental pagination smoothly before the user reaches the end of the loaded slice
     LaunchedEffect(pagerState.currentPage, safeVideos.size, hasMorePages) {
         if (hasMorePages && safeVideos.isNotEmpty() && pagerState.currentPage >= safeVideos.size - 2) {
@@ -259,9 +269,15 @@ fun VerticalFeedScreen(
         contentAlignment = Alignment.Center,
     ) {
         val playerMaxWidth = if (isFullScreen || maxWidth < 600.dp) maxWidth else 1056.dp
+        val pagerFlingBehavior = PagerDefaults.flingBehavior(
+            state = pagerState,
+            pagerSnapDistance = PagerSnapDistance.atMost(1),
+        )
         VerticalPager(
             state = pagerState,
             userScrollEnabled = true,
+            beyondViewportPageCount = 1,
+            flingBehavior = pagerFlingBehavior,
             key = { index ->
                 currentSafeVideos.getOrNull(index)?.id?.takeIf { it.isNotBlank() } ?: "page_$index"
             },
@@ -1691,7 +1707,6 @@ fun SearchScreen(
                             ) {
                                 VideoThumbnailImage(
                                     video = v,
-                                    fallbackDrawableRes = resolvePosterDrawable(v.posterKey),
                                     contentDescription = v.caption.ifBlank { "Video thumbnail" },
                                     modifier = Modifier.fillMaxSize(),
                                 )

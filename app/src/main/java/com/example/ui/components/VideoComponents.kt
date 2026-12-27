@@ -117,6 +117,7 @@ import com.example.ui.util.VideoPlaybackTelemetry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.ui.util.VideoThumbnailHelper
 import com.example.ui.util.VideoThumbnailImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -301,7 +302,6 @@ fun VideoGridCard(
         ) {
             VideoThumbnailImage(
                 video = video,
-                fallbackDrawableRes = resolvePosterDrawable(video.posterKey),
                 contentDescription = video.caption.ifBlank { "Video thumbnail" },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -660,6 +660,8 @@ fun VerticalVideoPlayer(
                             audioUrl = safeAttachedAudioUrl,
                             fallbackDurationSec = video.durationSec,
                             loop = true,
+                            clipStartMs = video.musicClipStartSec.coerceAtLeast(0L) * 1000L,
+                            clipDurationMs = video.musicClipDurationSec.coerceAtLeast(0L) * 1000L,
                         )
                     } else {
                         val st = attachedMusicPlayer.state.value
@@ -671,6 +673,8 @@ fun VerticalVideoPlayer(
                                 audioUrl = safeAttachedAudioUrl,
                                 fallbackDurationSec = video.durationSec,
                                 loop = true,
+                                clipStartMs = video.musicClipStartSec.coerceAtLeast(0L) * 1000L,
+                                clipDurationMs = video.musicClipDurationSec.coerceAtLeast(0L) * 1000L,
                             )
                         }
                     }
@@ -767,31 +771,24 @@ fun VerticalVideoPlayer(
                 )
             },
     ) {
-        // Render uploaded photo/thumbnail via Coil; fall back to Cinema Noir poster
-        if (video.thumbnailUrl.isNotBlank() && MediaDownloader.isPlayableUri(video.thumbnailUrl)) {
-            AsyncImage(
-                model = video.thumbnailUrl,
+        // Real video frame only (plain black background while loading or if no thumbnail exists — zero stock placeholders)
+        if (isPhoto) {
+            VideoThumbnailImage(
+                video = video,
                 contentDescription = video.caption,
-                placeholder = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                error = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
-            Image(
-                painter = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                contentDescription = video.caption,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-        // Subtle dark backdrop when video is active so fit-centered landscape frames stand out cleanly
-        if (!isPhoto && playableUrl != null && isActive && (isPrepared || hasFirstFrame) && videoError == null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xCC09090A)),
-            )
+        } else if (!isActive || (!isPrepared && !hasFirstFrame)) {
+            val hasRealThumb = remember(video.id, video.thumbnailUrl, video.videoUrl, video.secure_url) {
+                VideoThumbnailHelper.resolveBestThumbnailUrl(video).isNotEmpty()
+            }
+            if (hasRealThumb) {
+                VideoThumbnailImage(
+                    video = video,
+                    contentDescription = video.caption,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
         if (!isPhoto && playableUrl != null && isActive && videoError == null) {
             androidx.compose.runtime.key(video.id, playableUrl, retryNonce) {
@@ -1150,8 +1147,11 @@ fun VerticalVideoPlayer(
                                 tint = CrimsonPrimary,
                                 modifier = Modifier.size(14.dp),
                             )
+                            val clipSuffix = if (video.musicClipDurationSec > 0L) {
+                                " · ${video.musicClipDurationSec}s"
+                            } else ""
                             Text(
-                                text = if (video.singerName.isNotBlank()) "${video.songTitle} — ${video.singerName}" else video.songTitle,
+                                text = (if (video.singerName.isNotBlank()) "${video.songTitle} — ${video.singerName}" else video.songTitle) + clipSuffix,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = NoirTextPrimary,
                                 maxLines = 1,

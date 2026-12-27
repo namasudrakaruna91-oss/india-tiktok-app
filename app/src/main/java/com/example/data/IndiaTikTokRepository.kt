@@ -116,11 +116,87 @@ class IndiaTikTokRepository(
                 }.getOrNull()
             }
 
+    private fun parseVideoFallback(doc: DocumentSnapshot): VideoRecord? = runCatching {
+        val status = doc.getString("status")?.trim().orEmpty()
+        if (!status.equals("approved", ignoreCase = true)) return@runCatching null
+        fun readLong(key: String): Long = when (val v = doc.get(key)) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+        val hashtags = (doc.get("hashtags") as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+        VideoRecord(
+            id = doc.id,
+            userId = doc.getString("userId").orEmpty(),
+            creatorUsername = doc.getString("creatorUsername").orEmpty(),
+            creatorDisplayName = doc.getString("creatorDisplayName").orEmpty(),
+            caption = doc.getString("caption").orEmpty(),
+            videoUrl = doc.getString("videoUrl").orEmpty(),
+            secure_url = doc.getString("secure_url").orEmpty(),
+            public_id = doc.getString("public_id").orEmpty(),
+            thumbnailUrl = doc.getString("thumbnailUrl").orEmpty(),
+            storagePath = doc.getString("storagePath").orEmpty(),
+            storageSynced = doc.getBoolean("storageSynced") ?: false,
+            mediaType = doc.getString("mediaType").orEmpty().ifBlank { "video" },
+            musicId = doc.getString("musicId").orEmpty(),
+            songTitle = doc.getString("songTitle").orEmpty(),
+            singerName = doc.getString("singerName").orEmpty(),
+            musicPreviewUrl = doc.getString("musicPreviewUrl").orEmpty(),
+            musicClipStartSec = readLong("musicClipStartSec").coerceIn(0L, 600L),
+            musicClipDurationSec = readLong("musicClipDurationSec").coerceIn(0L, 600L),
+            posterKey = doc.getString("posterKey").orEmpty(),
+            languageCode = doc.getString("languageCode").orEmpty().ifBlank { "en-IN" },
+            category = doc.getString("category").orEmpty().ifBlank { "Entertainment" },
+            hashtags = hashtags,
+            status = status.lowercase(),
+            downloadAllowed = doc.getBoolean("downloadAllowed") ?: true,
+            durationSec = readLong("durationSec").coerceAtLeast(0L),
+            viewsCount = readLong("viewsCount").coerceAtLeast(0L),
+            likesCount = readLong("likesCount").coerceAtLeast(0L),
+            commentsCount = readLong("commentsCount").coerceAtLeast(0L),
+            savesCount = readLong("savesCount").coerceAtLeast(0L),
+            sharesCount = readLong("sharesCount").coerceAtLeast(0L),
+            copyrightStatus = doc.getString("copyrightStatus").orEmpty().ifBlank { "clear" },
+            createdAt = runCatching { doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }.getOrNull(),
+            updatedAt = runCatching { doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }.getOrNull(),
+        )
+    }.onFailure { err ->
+        Log.w("KabrazoFeed", "Fallback VideoRecord parse failed for ${doc.id}: ${err.message}")
+    }.getOrNull()
+
     fun observeApprovedVideos(): Flow<List<VideoRecord>> =
         db.collection("Videos")
             .whereEqualTo("status", "approved")
             .snapshots()
-            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
+            .map { snap ->
+                val parsed = ArrayList<VideoRecord>(snap.documents.size)
+                var fallbackCount = 0
+                var skippedCount = 0
+                snap.documents.forEach { doc ->
+                    val primary = runCatching {
+                        doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.onFailure { err ->
+                        Log.w("KabrazoFeed", "Primary parse failed for ${doc.id}: ${err.message}")
+                    }.getOrNull()
+                    if (primary != null) {
+                        parsed.add(if (primary.id.isBlank()) primary.copy(id = doc.id) else primary)
+                    } else {
+                        val fallback = parseVideoFallback(doc)
+                        if (fallback != null) {
+                            fallbackCount++
+                            parsed.add(fallback)
+                        } else {
+                            skippedCount++
+                            Log.w("KabrazoFeed", "Skipped approved Video doc ${doc.id} (status=${doc.get("status")})")
+                        }
+                    }
+                }
+                Log.d(
+                    "KabrazoFeed",
+                    "Firestore approved query: raw=${snap.documents.size}, parsed=${parsed.size}, fallback=$fallbackCount, skipped=$skippedCount",
+                )
+                parsed
+            }
 
     fun observeMyVideos(uid: String): Flow<List<VideoRecord>> =
         db.collection("Videos")
@@ -374,6 +450,8 @@ class IndiaTikTokRepository(
         songTitle: String = "",
         singerName: String = "",
         musicPreviewUrl: String = "",
+        musicClipStartSec: Long = 0L,
+        musicClipDurationSec: Long = 0L,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
         fileName: String = "",
         appContext: Context? = null,
@@ -597,6 +675,8 @@ class IndiaTikTokRepository(
                 "songTitle" to sanitizeVideoSongTitle(songTitle),
                 "singerName" to sanitizeVideoSingerName(singerName),
                 "musicPreviewUrl" to cleanPreviewUrl.ifBlank { null },
+                "musicClipStartSec" to musicClipStartSec.coerceIn(0L, 600L),
+                "musicClipDurationSec" to musicClipDurationSec.coerceIn(0L, 600L),
                 "posterKey" to posterKey.take(64),
                 "languageCode" to languageCode.take(16),
                 "category" to category.take(40),

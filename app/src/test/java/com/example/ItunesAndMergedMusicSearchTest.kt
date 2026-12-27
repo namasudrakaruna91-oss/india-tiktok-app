@@ -118,23 +118,157 @@ class ItunesAndMergedMusicSearchTest {
 
     @Test
     fun languageChipsUseExactRealSearchQueriesAndTrendingHindiDefault() {
-        assertEquals("Bollywood Hindi hits", OnlineMusicSearchCoordinator.DEFAULT_TRENDING_QUERY)
+        assertEquals("Bollywood Hindi", OnlineMusicSearchCoordinator.DEFAULT_TRENDING_QUERY)
         assertEquals("hi", OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_CODE)
         assertEquals("Hindi", OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_NAME)
 
         val byLabel = OnlineMusicSearchCoordinator.languageChips.associateBy { it.label }
-        assertEquals("Bollywood Hindi hits", byLabel["Hindi"]?.searchQuery)
-        assertEquals("Zubeen Garg Assamese Bihu", byLabel["Assamese"]?.searchQuery)
-        assertEquals("Bengali hits", byLabel["Bengali"]?.searchQuery)
-        assertEquals("Bhojpuri hits", byLabel["Bhojpuri"]?.searchQuery)
-        assertEquals("Punjabi hits", byLabel["Punjabi"]?.searchQuery)
-        assertEquals("Tamil hits", byLabel["Tamil"]?.searchQuery)
-        assertEquals("Telugu hits", byLabel["Telugu"]?.searchQuery)
+        assertEquals(
+            listOf("Bollywood Hindi", "Arijit Singh", "Hindi hits", "Hindi"),
+            byLabel["Hindi"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Zubeen Garg", "Bihu", "Assamese", "Papon Assamese"),
+            byLabel["Assamese"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Bengali", "Bengali hits", "Arijit Singh Bengali", "Rabindra Sangeet"),
+            byLabel["Bengali"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Bhojpuri", "Pawan Singh", "Khesari Lal", "Bhojpuri hits"),
+            byLabel["Bhojpuri"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Punjabi", "Diljit Dosanjh", "Sidhu Moose Wala", "Punjabi hits"),
+            byLabel["Punjabi"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Tamil", "Anirudh Tamil", "A R Rahman Tamil", "Tamil hits"),
+            byLabel["Tamil"]?.fallbackQueries,
+        )
+        assertEquals(
+            listOf("Telugu", "Devi Sri Prasad", "Telugu hits", "Tollywood"),
+            byLabel["Telugu"]?.fallbackQueries,
+        )
+
+        // Every language chip should have multiple fallback queries so none show empty unnecessarily.
+        OnlineMusicSearchCoordinator.languageChips.forEach { chip ->
+            assertTrue("Chip ${chip.label} should have fallback queries", chip.fallbackQueries.size >= 3)
+        }
 
         assertEquals(
-            "Zubeen Garg Assamese Bihu",
+            listOf("Zubeen Garg", "Bihu", "Assamese", "Papon Assamese"),
+            OnlineMusicSearchCoordinator.resolveLanguageFallbackQueries("as", "Assamese"),
+        )
+        assertEquals(
+            "Zubeen Garg",
             OnlineMusicSearchCoordinator.resolveLanguageSearchQuery("as", "Assamese"),
         )
+    }
+
+    @Test
+    fun assameseFallbackQueriesMergeDeduplicateAndSurvivePartialFailures() = runTest {
+        val requestedUrls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val coordinator = OnlineMusicSearchCoordinator(
+            itunesService = ItunesMusicSearchService { url ->
+                requestedUrls.add(url)
+                when {
+                    url.contains("Zubeen+Garg") -> ItunesHttpResponse(
+                        200,
+                        """
+                        {
+                          "results": [
+                            {
+                              "trackId": 901,
+                              "trackName": "Mayabini",
+                              "artistName": "Zubeen Garg",
+                              "previewUrl": "https://audio-ssl.itunes.apple.com/901.m4a",
+                              "trackTimeMillis": 250000
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    url.contains("Bihu") -> ItunesHttpResponse(
+                        200,
+                        """
+                        {
+                          "results": [
+                            {
+                              "trackId": 901,
+                              "trackName": "Mayabini",
+                              "artistName": "Zubeen Garg",
+                              "previewUrl": "https://audio-ssl.itunes.apple.com/901.m4a",
+                              "trackTimeMillis": 250000
+                            },
+                            {
+                              "trackId": 902,
+                              "trackName": "Bihu Dhol",
+                              "artistName": "Assam Folk",
+                              "previewUrl": "https://audio-ssl.itunes.apple.com/902.m4a",
+                              "trackTimeMillis": 195000
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    url.contains("Assamese") && !url.contains("Papon") -> throw SocketTimeoutException("timeout")
+                    else -> ItunesHttpResponse(200, """{"results":[]}""")
+                }
+            },
+            audiusService = AudiusMusicSearchService {
+                ItunesHttpResponse(200, """{"data":[]}""")
+            },
+        )
+
+        val state = coordinator.search(
+            rawQuery = "",
+            languageCode = "as",
+            languageName = "Assamese",
+            useLanguageFallbacks = true,
+        )
+        assertTrue(state is MusicSearchUiState.Success)
+        val success = state as MusicSearchUiState.Success
+        assertEquals("Assamese", success.query)
+        assertEquals(listOf("itunes_901", "itunes_902"), success.tracks.map { it.id })
+        assertTrue(requestedUrls.any { it.contains("term=Zubeen+Garg") })
+        assertTrue(requestedUrls.any { it.contains("term=Bihu") })
+        assertTrue(requestedUrls.any { it.contains("term=Assamese") })
+        assertTrue(requestedUrls.any { it.contains("term=Papon+Assamese") })
+    }
+
+    @Test
+    fun manualArtistSearchSendsExactTypedQueryDirectly() = runTest {
+        val requestedUrls = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val coordinator = OnlineMusicSearchCoordinator(
+            itunesService = ItunesMusicSearchService { url ->
+                requestedUrls.add(url)
+                ItunesHttpResponse(
+                    200,
+                    """
+                    {
+                      "results": [
+                        {
+                          "trackId": 999,
+                          "trackName": "Ya Ali",
+                          "artistName": "Zubeen Garg",
+                          "previewUrl": "https://audio-ssl.itunes.apple.com/999.m4a",
+                          "trackTimeMillis": 280000
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+            },
+            audiusService = AudiusMusicSearchService { ItunesHttpResponse(200, """{"data":[]}""") },
+        )
+
+        val state = coordinator.search(rawQuery = "Zubeen Garg")
+        assertTrue(state is MusicSearchUiState.Success)
+        assertEquals(1, requestedUrls.size)
+        assertTrue(requestedUrls.first().contains("term=Zubeen+Garg"))
+        assertEquals("Zubeen Garg", (state as MusicSearchUiState.Success).query)
     }
 
     @Test

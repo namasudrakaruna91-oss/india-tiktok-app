@@ -80,6 +80,7 @@ import com.example.ui.theme.NoirBorder
 import com.example.ui.theme.NoirSurfaceElevated
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
+import com.example.ui.util.MusicClipHelper
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.formatDurationSeconds
 import com.example.ui.viewmodel.AppViewModel
@@ -325,11 +326,14 @@ fun InAppCameraRecorderScreen(
                             // Play the selected online Audius song out loud while recording so the creator can dance to it.
                             val music = selectedMusic
                             if (music != null && music.audioUrl.isNotBlank()) {
+                                val clipDurSec = MusicClipHelper.effectiveClipDurationSec(music)
                                 songPlayer.play(
                                     trackId = music.id,
                                     audioUrl = music.audioUrl,
                                     fallbackDurationSec = music.durationSec,
                                     loop = true,
+                                    clipStartMs = music.clipStartSec.coerceAtLeast(0L) * 1000L,
+                                    clipDurationMs = clipDurSec * 1000L,
                                 )
                             }
                         }.onFailure { err ->
@@ -550,15 +554,18 @@ fun InAppCameraRecorderScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (music.singer.isNotBlank()) {
-                                    Text(
-                                        text = music.singer,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NoirTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                val clipLabel = MusicClipHelper.formatClipBadge(
+                                    startSec = music.clipStartSec,
+                                    durationSec = MusicClipHelper.effectiveClipDurationSec(music),
+                                )
+                                val subtitle = if (music.singer.isNotBlank()) "${music.singer} · $clipLabel" else clipLabel
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NoirTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             IconButton(
                                 onClick = {

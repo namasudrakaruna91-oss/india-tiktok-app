@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -51,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +88,7 @@ import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
 import com.example.ui.util.AppSafetyAndLanguageHelper
+import com.example.ui.util.MusicClipHelper
 import com.example.ui.util.MusicPlaybackState
 import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.formatDurationMs
@@ -143,6 +148,12 @@ fun MusicLibraryScreen(
     }
 
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var pendingClipTrack by remember { mutableStateOf<MusicTrackRecord?>(null) }
+
+    BackHandler(enabled = pendingClipTrack != null) {
+        player.stop()
+        pendingClipTrack = null
+    }
 
     LaunchedEffect(initialQuery) {
         if (initialQuery.isNotBlank()) {
@@ -170,19 +181,31 @@ fun MusicLibraryScreen(
             IconButton(
                 onClick = {
                     player.stop()
-                    onBack()
+                    if (pendingClipTrack != null) {
+                        pendingClipTrack = null
+                    } else {
+                        onBack()
+                    }
                 },
                 modifier = Modifier.testTag("music_library_back_button"),
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back from Music Search",
+                    contentDescription = if (pendingClipTrack != null) "Back to song list" else "Back from Music Search",
                     tint = NoirTextPrimary,
                 )
             }
             IndiaTikTokLogoHeader(
-                title = if (pickerMode) "Search Online Song" else "Online Music Search",
-                subtitle = "iTunes + Audius previews · Tap any song to preview",
+                title = when {
+                    pendingClipTrack != null -> "Select Song Clip"
+                    pickerMode -> "Search Online Song"
+                    else -> "Online Music Search"
+                },
+                subtitle = if (pendingClipTrack != null) {
+                    "Pick 15s, 30s, or 60s and drag start slider"
+                } else {
+                    "iTunes + Audius previews · Tap any song to preview"
+                },
                 logoSize = IndiaTikTokLogoSize.SMALL,
                 modifier = Modifier.weight(1f),
             )
@@ -211,56 +234,92 @@ fun MusicLibraryScreen(
                 }
             }
         } else {
-            OnlineMusicSearchContent(
-                searchState = searchState,
-                query = query,
-                onQueryChange = { next ->
-                    query = next
-                    player.stop()
-                    vm.searchOnlineMusic(next)
-                },
-                onQuickLanguage = { langCode, langName, searchQuery ->
-                    query = searchQuery
-                    player.stop()
-                    vm.searchOnlineMusic(
-                        rawQuery = searchQuery,
-                        immediate = true,
-                        languageCode = langCode,
-                        languageName = langName,
-                    )
-                },
-                onRetry = {
-                    player.stop()
-                    if (query.isBlank()) {
-                        vm.loadDefaultTrendingMusic(force = true)
-                    } else {
-                        vm.searchOnlineMusic(query, immediate = true)
-                    }
-                },
-                onClear = {
-                    query = ""
-                    player.stop()
-                    vm.clearOnlineMusicSearch()
-                },
-                playback = playback,
-                selectedTrackId = selectedForUpload?.id.orEmpty(),
-                isVerifiedOwner = vm.isVerifiedOwner,
-                onTogglePlay = { track ->
-                    player.togglePlayPause(track.id, track.audioUrl, track.durationSec)
-                },
-                onSeek = { player.seekTo(it) },
-                onUseTrack = { track ->
-                    player.stop()
-                    onUseTrack(track)
-                },
-                onOpenOwnerMusic = onOpenOwnerMusic?.let { action ->
-                    {
+            val clipTrack = pendingClipTrack
+            if (clipTrack != null) {
+                SongClipSelectorContent(
+                    track = clipTrack,
+                    player = player,
+                    playback = playback,
+                    onBack = {
                         player.stop()
-                        action()
-                    }
-                },
-                modifier = Modifier.weight(1f).widthIn(max = 988.dp),
-            )
+                        pendingClipTrack = null
+                    },
+                    onConfirmClip = { clippedTrack ->
+                        player.stop()
+                        pendingClipTrack = null
+                        onUseTrack(clippedTrack)
+                    },
+                    modifier = Modifier.weight(1f).widthIn(max = 640.dp),
+                )
+            } else {
+                OnlineMusicSearchContent(
+                    searchState = searchState,
+                    query = query,
+                    onQueryChange = { next ->
+                        query = next
+                        player.stop()
+                        vm.searchOnlineMusic(next)
+                    },
+                    onQuickLanguage = { langCode, langName, _ ->
+                        query = langName
+                        player.stop()
+                        vm.searchOnlineMusic(
+                            rawQuery = "",
+                            immediate = true,
+                            languageCode = langCode,
+                            languageName = langName,
+                            useLanguageFallbacks = true,
+                        )
+                    },
+                    onRetry = {
+                        player.stop()
+                        val matchedChip = OnlineMusicSearchCoordinator.findLanguageChip("", query)
+                        if (query.isBlank()) {
+                            vm.loadDefaultTrendingMusic(force = true)
+                        } else if (matchedChip != null) {
+                            vm.searchOnlineMusic(
+                                rawQuery = "",
+                                immediate = true,
+                                languageCode = matchedChip.code,
+                                languageName = matchedChip.label,
+                                useLanguageFallbacks = true,
+                            )
+                        } else {
+                            vm.searchOnlineMusic(query, immediate = true)
+                        }
+                    },
+                    onClear = {
+                        query = ""
+                        player.stop()
+                        vm.clearOnlineMusicSearch()
+                    },
+                    playback = playback,
+                    selectedTrackId = selectedForUpload?.id.orEmpty(),
+                    isVerifiedOwner = vm.isVerifiedOwner,
+                    onTogglePlay = { track ->
+                        val clipDurSec = MusicClipHelper.effectiveClipDurationSec(track)
+                        player.togglePlayPause(
+                            trackId = track.id,
+                            audioUrl = track.audioUrl,
+                            fallbackDurationSec = track.durationSec,
+                            clipStartMs = track.clipStartSec.coerceAtLeast(0L) * 1000L,
+                            clipDurationMs = clipDurSec * 1000L,
+                        )
+                    },
+                    onSeek = { player.seekTo(it) },
+                    onUseTrack = { track ->
+                        player.stop()
+                        pendingClipTrack = track
+                    },
+                    onOpenOwnerMusic = onOpenOwnerMusic?.let { action ->
+                        {
+                            player.stop()
+                            action()
+                        }
+                    },
+                    modifier = Modifier.weight(1f).widthIn(max = 988.dp),
+                )
+            }
         }
     }
 }
@@ -284,7 +343,13 @@ fun MusicPickerSheet(
     }
 
     var query by remember { mutableStateOf("") }
+    var pendingClipTrack by remember { mutableStateOf<MusicTrackRecord?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    BackHandler(enabled = pendingClipTrack != null) {
+        player.stop()
+        pendingClipTrack = null
+    }
 
     LaunchedEffect(Unit) {
         vm.loadDefaultTrendingMusic()
@@ -293,6 +358,7 @@ fun MusicPickerSheet(
     ModalBottomSheet(
         onDismissRequest = {
             player.stop()
+            pendingClipTrack = null
             onDismiss()
         },
         sheetState = sheetState,
@@ -314,65 +380,124 @@ fun MusicPickerSheet(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
+                    if (pendingClipTrack != null) {
+                        IconButton(
+                            onClick = {
+                                player.stop()
+                                pendingClipTrack = null
+                            },
+                            modifier = Modifier.testTag("music_picker_clip_back_button"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to song list", tint = NoirTextPrimary)
+                        }
+                    } else {
+                        IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
+                    }
                     Column {
-                        Text("Pick Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
                         Text(
-                            "iTunes + Audius live previews · Attach to your video",
+                            if (pendingClipTrack != null) "Select Song Clip" else "Pick Music Online",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NoirTextPrimary,
+                        )
+                        Text(
+                            if (pendingClipTrack != null) {
+                                "Pick 15s, 30s, or 60s and drag start slider"
+                            } else {
+                                "iTunes + Audius live previews · Attach clip to your video"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
                         )
                     }
                 }
-                IconButton(onClick = { player.stop(); onDismiss() }) {
+                IconButton(onClick = { player.stop(); pendingClipTrack = null; onDismiss() }) {
                     Icon(Icons.Filled.Close, contentDescription = "Close music picker", tint = NoirTextSecondary)
                 }
             }
-            OnlineMusicSearchContent(
-                searchState = searchState,
-                query = query,
-                onQueryChange = { next ->
-                    query = next
-                    player.stop()
-                    vm.searchOnlineMusic(next)
-                },
-                onQuickLanguage = { langCode, langName, searchQuery ->
-                    query = searchQuery
-                    player.stop()
-                    vm.searchOnlineMusic(
-                        rawQuery = searchQuery,
-                        immediate = true,
-                        languageCode = langCode,
-                        languageName = langName,
-                    )
-                },
-                onRetry = {
-                    player.stop()
-                    if (query.isBlank()) {
-                        vm.loadDefaultTrendingMusic(force = true)
-                    } else {
-                        vm.searchOnlineMusic(query, immediate = true)
-                    }
-                },
-                onClear = {
-                    query = ""
-                    player.stop()
-                    vm.clearOnlineMusicSearch()
-                },
-                playback = playback,
-                selectedTrackId = selectedForUpload?.id.orEmpty(),
-                isVerifiedOwner = vm.isVerifiedOwner,
-                onTogglePlay = { track -> player.togglePlayPause(track.id, track.audioUrl, track.durationSec) },
-                onSeek = { player.seekTo(it) },
-                onUseTrack = { track ->
-                    player.stop()
-                    onSelectTrack(track)
-                    onDismiss()
-                },
-                onOpenOwnerMusic = null,
-                modifier = Modifier.weight(1f),
-            )
+            val clipTrack = pendingClipTrack
+            if (clipTrack != null) {
+                SongClipSelectorContent(
+                    track = clipTrack,
+                    player = player,
+                    playback = playback,
+                    onBack = {
+                        player.stop()
+                        pendingClipTrack = null
+                    },
+                    onConfirmClip = { clippedTrack ->
+                        player.stop()
+                        pendingClipTrack = null
+                        onSelectTrack(clippedTrack)
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                OnlineMusicSearchContent(
+                    searchState = searchState,
+                    query = query,
+                    onQueryChange = { next ->
+                        query = next
+                        player.stop()
+                        vm.searchOnlineMusic(next)
+                    },
+                    onQuickLanguage = { langCode, langName, _ ->
+                        query = langName
+                        player.stop()
+                        vm.searchOnlineMusic(
+                            rawQuery = "",
+                            immediate = true,
+                            languageCode = langCode,
+                            languageName = langName,
+                            useLanguageFallbacks = true,
+                        )
+                    },
+                    onRetry = {
+                        player.stop()
+                        val matchedChip = OnlineMusicSearchCoordinator.findLanguageChip("", query)
+                        if (query.isBlank()) {
+                            vm.loadDefaultTrendingMusic(force = true)
+                        } else if (matchedChip != null) {
+                            vm.searchOnlineMusic(
+                                rawQuery = "",
+                                immediate = true,
+                                languageCode = matchedChip.code,
+                                languageName = matchedChip.label,
+                                useLanguageFallbacks = true,
+                            )
+                        } else {
+                            vm.searchOnlineMusic(query, immediate = true)
+                        }
+                    },
+                    onClear = {
+                        query = ""
+                        player.stop()
+                        vm.clearOnlineMusicSearch()
+                    },
+                    playback = playback,
+                    selectedTrackId = selectedForUpload?.id.orEmpty(),
+                    isVerifiedOwner = vm.isVerifiedOwner,
+                    onTogglePlay = { track ->
+                        val clipDurSec = MusicClipHelper.effectiveClipDurationSec(track)
+                        player.togglePlayPause(
+                            trackId = track.id,
+                            audioUrl = track.audioUrl,
+                            fallbackDurationSec = track.durationSec,
+                            clipStartMs = track.clipStartSec.coerceAtLeast(0L) * 1000L,
+                            clipDurationMs = clipDurSec * 1000L,
+                        )
+                    },
+                    onSeek = { player.seekTo(it) },
+                    onUseTrack = { track ->
+                        player.stop()
+                        pendingClipTrack = track
+                    },
+                    onOpenOwnerMusic = null,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
@@ -644,8 +769,15 @@ fun MusicTrackCard(
     val isActive = playback.activeTrackId == track.id
     val isPlaying = isActive && playback.isPlaying
     val isBuffering = isActive && playback.isBuffering
-    val totalMs = if (isActive && playback.durationMs > 0L) playback.durationMs else (track.durationSec * 1000L)
-    val currentMs = if (isActive) playback.positionMs.coerceIn(0L, maxOf(totalMs, 1L)) else 0L
+    val clipDurationSec = MusicClipHelper.effectiveClipDurationSec(track)
+    val clipDurationMs = clipDurationSec * 1000L
+    val clipStartMs = if (isActive) playback.clipStartMs else (track.clipStartSec.coerceAtLeast(0L) * 1000L)
+    val totalMs = if (isActive && playback.clipEndMs > playback.clipStartMs) {
+        (playback.clipEndMs - playback.clipStartMs)
+    } else {
+        clipDurationMs
+    }
+    val currentMs = if (isActive) (playback.positionMs - clipStartMs).coerceIn(0L, maxOf(totalMs, 1L)) else 0L
 
     Surface(
         onClick = onTogglePlay,
@@ -711,13 +843,11 @@ fun MusicTrackCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (track.durationSec > 0L || (isActive && playback.durationMs > 0L)) {
-                            Text(
-                                text = "· ${if (totalMs > 0L) formatDurationMs(totalMs) else formatDurationSeconds(track.durationSec)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NoirTextMuted,
-                            )
-                        }
+                        Text(
+                            text = "· ${MusicClipHelper.formatSongRowClipLabel(track)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NoirTextMuted,
+                        )
                     }
                 }
 
@@ -753,7 +883,7 @@ fun MusicTrackCard(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Slider(
                         value = currentMs.toFloat(),
-                        onValueChange = { onSeek(it.toLong()) },
+                        onValueChange = { onSeek(clipStartMs + it.toLong()) },
                         valueRange = 0f..totalMs.toFloat(),
                         colors = SliderDefaults.colors(
                             thumbColor = CrimsonPrimary,
@@ -809,6 +939,299 @@ fun MusicTrackCard(
                         Text("Use Song", maxLines = 1)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SongClipSelectorContent(
+    track: MusicTrackRecord,
+    player: MusicPreviewPlayer,
+    playback: MusicPlaybackState,
+    onBack: () -> Unit,
+    onConfirmClip: (MusicTrackRecord) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val initialDuration = track.clipDurationSec
+        .takeIf { it in MusicClipHelper.CLIP_DURATION_OPTIONS_SEC }
+        ?: MusicClipHelper.DEFAULT_CLIP_DURATION_SEC
+    var selectedDurationSec by remember(track.id) { mutableLongStateOf(initialDuration) }
+    var startSec by remember(track.id) { mutableLongStateOf(track.clipStartSec.coerceAtLeast(0L)) }
+
+    val knownSongDurationSec = maxOf(
+        track.durationSec,
+        if (playback.activeTrackId == track.id) playback.durationMs / 1000L else 0L,
+        selectedDurationSec,
+    )
+    val maxStartSec = (knownSongDurationSec - selectedDurationSec).coerceAtLeast(0L)
+    val safeStartSec = startSec.coerceIn(0L, maxStartSec)
+    val endSec = safeStartSec + selectedDurationSec
+
+    val isActive = playback.activeTrackId == track.id
+    val isPlaying = isActive && playback.isPlaying
+    val isBuffering = isActive && playback.isBuffering
+    val isItunesPreview = track.id.startsWith("itunes_", ignoreCase = true)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        // Track header card
+        Surface(
+            color = NoirSurfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, NoirBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Surface(
+                    color = CrimsonSoft,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(64.dp),
+                ) {
+                    if (track.coverUrl.isNotBlank() &&
+                        (FirebaseStorageHelper.isRemoteHttpsUrl(track.coverUrl) || FirebaseStorageHelper.isLocalUploadableUri(track.coverUrl))
+                    ) {
+                        AsyncImage(
+                            model = track.coverUrl,
+                            contentDescription = "${track.title} cover art",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)),
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(30.dp))
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NoirTextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = track.singer,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = MusicClipHelper.formatClipBadge(safeStartSec, selectedDurationSec),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = CrimsonPrimary,
+                    )
+                }
+            }
+        }
+
+        // Clip duration chips: 15s, 30s, 60s
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Clip Duration",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = NoirTextPrimary,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MusicClipHelper.CLIP_DURATION_OPTIONS_SEC.forEach { optionSec ->
+                    val selected = selectedDurationSec == optionSec
+                    Surface(
+                        onClick = {
+                            player.stop()
+                            selectedDurationSec = optionSec
+                            val nextMax = (knownSongDurationSec - optionSec).coerceAtLeast(0L)
+                            if (startSec > nextMax) startSec = nextMax
+                        },
+                        color = if (selected) CrimsonPrimary else NoirSurfaceElevated,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, if (selected) CrimsonPrimary else NoirBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("clip_duration_$optionSec"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "${optionSec}s",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (selected) NoirTextPrimary else NoirTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Start-time slider
+        Surface(
+            color = NoirSurfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, NoirBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Where should the clip start?",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = NoirTextPrimary,
+                )
+                Text(
+                    text = "Start: ${formatDurationSeconds(safeStartSec)} · End: ${formatDurationSeconds(endSec)} (${selectedDurationSec}s clip)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SuccessGreen,
+                    modifier = Modifier.testTag("clip_window_readout"),
+                )
+                Slider(
+                    value = safeStartSec.toFloat(),
+                    onValueChange = { raw ->
+                        startSec = raw.toLong().coerceIn(0L, maxStartSec)
+                    },
+                    onValueChangeFinished = {
+                        if (isPlaying) {
+                            player.play(
+                                trackId = track.id,
+                                audioUrl = track.audioUrl,
+                                fallbackDurationSec = track.durationSec,
+                                loop = true,
+                                clipStartMs = startSec.coerceIn(0L, maxStartSec) * 1000L,
+                                clipDurationMs = selectedDurationSec * 1000L,
+                            )
+                        }
+                    },
+                    valueRange = 0f..maxOf(maxStartSec, 1L).toFloat(),
+                    enabled = maxStartSec > 0L,
+                    colors = SliderDefaults.colors(
+                        thumbColor = CrimsonPrimary,
+                        activeTrackColor = CrimsonPrimary,
+                        inactiveTrackColor = NoirBorder,
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("clip_start_slider"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        formatDurationSeconds(0L),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NoirTextMuted,
+                    )
+                    Text(
+                        "Max start: ${formatDurationSeconds(maxStartSec)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NoirTextMuted,
+                    )
+                }
+                if (isItunesPreview && (safeStartSec + selectedDurationSec > 30L)) {
+                    Text(
+                        text = "Note: iTunes online preview streams are up to 30s long. Your chosen start time and ${selectedDurationSec}s clip length are still saved with the video.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WarningAmber,
+                    )
+                }
+            }
+        }
+
+        val playbackError = playback.error
+        if (isActive && !playbackError.isNullOrBlank()) {
+            Text(
+                text = playbackError,
+                style = MaterialTheme.typography.bodySmall,
+                color = CrimsonPrimary,
+            )
+        }
+
+        // Preview clip button
+        OutlinedButton(
+            onClick = {
+                player.togglePlayPause(
+                    trackId = track.id,
+                    audioUrl = track.audioUrl,
+                    fallbackDurationSec = track.durationSec,
+                    clipStartMs = safeStartSec * 1000L,
+                    clipDurationMs = selectedDurationSec * 1000L,
+                    loop = true,
+                )
+            },
+            border = BorderStroke(1.dp, CrimsonPrimary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("clip_preview_play_button"),
+        ) {
+            if (isBuffering) {
+                CircularProgressIndicator(
+                    color = CrimsonPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Loading clip…", color = CrimsonPrimary)
+            } else {
+                Icon(
+                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (isPlaying) "Pause clip preview" else "Play clip preview",
+                    tint = CrimsonPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (isPlaying) "Pause Clip Preview" else "Preview ${selectedDurationSec}s Clip",
+                    color = CrimsonPrimary,
+                )
+            }
+        }
+
+        // Back / Confirm actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedButton(
+                onClick = onBack,
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("clip_back_button"),
+            ) {
+                Text("Back", color = NoirTextPrimary)
+            }
+            Button(
+                onClick = {
+                    onConfirmClip(
+                        track.copy(
+                            clipStartSec = safeStartSec,
+                            clipDurationSec = selectedDurationSec,
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("clip_confirm_button"),
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Confirm Clip", maxLines = 1)
             }
         }
     }
