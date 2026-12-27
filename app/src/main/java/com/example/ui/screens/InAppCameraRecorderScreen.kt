@@ -114,6 +114,7 @@ fun InAppCameraRecorderScreen(
     var useFrontCamera by remember { mutableStateOf(true) }
     var isRecording by remember { mutableStateOf(false) }
     var recordSeconds by remember { mutableLongStateOf(0L) }
+    var selectedDurationLimitSec by remember { mutableLongStateOf(120L) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var cameraReady by remember { mutableStateOf(false) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -394,11 +395,11 @@ fun InAppCameraRecorderScreen(
         }
     }
 
-    LaunchedEffect(isRecording) {
+    LaunchedEffect(isRecording, selectedDurationLimitSec) {
         while (isRecording) {
             delay(1000L)
             recordSeconds += 1L
-            if (recordSeconds >= 180L) {
+            if (recordSeconds >= selectedDurationLimitSec) {
                 stopRecording(deliverResult = true)
                 break
             }
@@ -606,7 +607,7 @@ fun InAppCameraRecorderScreen(
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Text(
-                        text = "REC · ${formatDurationSeconds(recordSeconds)}",
+                        text = "REC · ${formatDurationSeconds(recordSeconds)} / ${formatDurationSeconds(selectedDurationLimitSec)}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = NoirTextPrimary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -678,15 +679,46 @@ fun InAppCameraRecorderScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            if (!isRecording) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.testTag("camera_duration_selector"),
+                ) {
+                    MusicClipHelper.CLIP_DURATION_OPTIONS_SEC.forEach { limitSec ->
+                        val selected = selectedDurationLimitSec == limitSec
+                        Surface(
+                            onClick = { selectedDurationLimitSec = limitSec },
+                            color = if (selected) CrimsonPrimary else Color(0xAA09090A),
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, if (selected) CrimsonPrimary else Color(0x66FFFFFF)),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("camera_duration_$limitSec"),
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                            ) {
+                                Text(
+                                    text = "${limitSec}s",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirTextPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             Text(
                 text = when {
                     isRecording && selectedMusic != null -> "Recording with \"${selectedMusic?.title.orEmpty()}\" playing…"
                     isRecording -> "Tap Stop to finish"
                     !cameraReady && cameraError == null -> "Starting camera…"
-                    selectedMusic != null -> "Tap Record to dance to \"${selectedMusic?.title.orEmpty()}\""
-                    else -> "Tap Record to capture video"
+                    selectedMusic != null -> "Tap Record (up to ${selectedDurationLimitSec}s) · \"${selectedMusic?.title.orEmpty()}\""
+                    else -> "Tap Record (up to ${selectedDurationLimitSec}s)"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = NoirTextPrimary,

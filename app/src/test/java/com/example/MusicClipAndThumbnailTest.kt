@@ -2,17 +2,25 @@ package com.example
 
 import com.example.data.MusicTrackRecord
 import com.example.data.VideoRecord
+import com.example.data.isPermissionDeniedError
+import com.example.data.writeVideoWithClipFallback
+import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MusicClipHelper
 import com.example.ui.util.VideoThumbnailHelper
+import com.google.firebase.Timestamp
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class MusicClipAndThumbnailTest {
 
     @Test
-    fun clipWindowSupports15s30s60sAndClampsStartSec() {
+    fun clipWindowSupports15s30s60s120sAndPreservesStartOnShortPreview() {
+        assertEquals(listOf(15L, 30L, 60L, 120L), MusicClipHelper.CLIP_DURATION_OPTIONS_SEC)
+
         // 240s song, 15s clip starting at 45s
         val w15 = MusicClipHelper.computeClipWindow(
             trackDurationMs = 240_000L,
@@ -25,33 +33,44 @@ class MusicClipAndThumbnailTest {
         assertEquals(225L, w15.maxStartSec)
         assertTrue(w15.isTrimmed)
 
-        // 240s song, 60s clip requesting start past maxStartSec (200s > 180s)
-        val w60Clamped = MusicClipHelper.computeClipWindow(
+        // 240s song, 120s clip requesting start past maxStartSec (150s > 120s)
+        val w120Clamped = MusicClipHelper.computeClipWindow(
             trackDurationMs = 240_000L,
-            requestedStartSec = 200L,
-            requestedDurationSec = 60L,
+            requestedStartSec = 150L,
+            requestedDurationSec = 120L,
         )
-        assertEquals(180_000L, w60Clamped.startMs)
-        assertEquals(60_000L, w60Clamped.durationMs)
-        assertEquals(240_000L, w60Clamped.endMs)
-        assertEquals(180L, w60Clamped.maxStartSec)
-        assertTrue(w60Clamped.isTrimmed)
+        assertEquals(120_000L, w120Clamped.startMs)
+        assertEquals(120_000L, w120Clamped.durationMs)
+        assertEquals(240_000L, w120Clamped.endMs)
+        assertEquals(120L, w120Clamped.maxStartSec)
+        assertTrue(w120Clamped.isTrimmed)
 
-        // 30s iTunes preview stream requesting 60s clip clamps cleanly to 30s starting at 0
-        val wPreview = MusicClipHelper.computeClipWindow(
-            trackDurationMs = 30_000L,
-            requestedStartSec = 12L,
+        // ~29s iTunes preview stream requesting 60s video clip starting at 5s:
+        // keeps start at 5s and plays through 29s so looping fills the full 60s video.
+        val wShortPreview = MusicClipHelper.computeClipWindow(
+            trackDurationMs = 29_000L,
+            requestedStartSec = 5L,
             requestedDurationSec = 60L,
         )
-        assertEquals(0L, wPreview.startMs)
-        assertEquals(30_000L, wPreview.durationMs)
-        assertEquals(30_000L, wPreview.endMs)
-        assertEquals(0L, wPreview.maxStartSec)
-        assertFalse(wPreview.isTrimmed)
+        assertEquals(5_000L, wShortPreview.startMs)
+        assertEquals(24_000L, wShortPreview.durationMs)
+        assertEquals(29_000L, wShortPreview.endMs)
+        assertEquals(26L, wShortPreview.maxStartSec)
+        assertTrue(wShortPreview.isTrimmed)
+
+        // ~29s preview with requested start beyond preview length (e.g. 90s) wraps cleanly to 0s
+        val wBeyondPreview = MusicClipHelper.computeClipWindow(
+            trackDurationMs = 29_000L,
+            requestedStartSec = 90L,
+            requestedDurationSec = 120L,
+        )
+        assertEquals(0L, wBeyondPreview.startMs)
+        assertEquals(29_000L, wBeyondPreview.durationMs)
+        assertEquals(29_000L, wBeyondPreview.endMs)
     }
 
     @Test
-    fun clipWindowAndLabelsShowClipDurationNotFullSongLength() {
+    fun clipWindowAndLabelsShowClipTimingAndClipDurationNotFullSongLength() {
         val fullTrack = MusicTrackRecord(
             id = "itunes_123",
             title = "Kesariya",
@@ -62,6 +81,9 @@ class MusicClipAndThumbnailTest {
         assertEquals(30L, MusicClipHelper.effectiveClipDurationSec(fullTrack))
         assertEquals("30s clip", MusicClipHelper.formatSongRowClipLabel(fullTrack))
         assertFalse(MusicClipHelper.formatSongRowClipLabel(fullTrack).contains("4:28"))
+
+        assertEquals("Clip: 0:05 to 0:35", MusicClipHelper.formatClipTiming(5L, 30L))
+        assertEquals("Clip: 0:10 to 2:10", MusicClipHelper.formatClipTiming(10L, 120L))
 
         val selected15 = fullTrack.copy(clipStartSec = 10L, clipDurationSec = 15L)
         assertEquals(15L, MusicClipHelper.effectiveClipDurationSec(selected15))
@@ -101,5 +123,88 @@ class MusicClipAndThumbnailTest {
             posterKey = "poster_delhi",
         )
         assertEquals("", VideoThumbnailHelper.resolveBestThumbnailUrl(nonCloudinaryNoThumb))
+    }
+
+    @Test
+    fun uploadRetriesWithoutClipFieldsOnPermissionDenied() = runTest {
+        val basePayload = mapOf<String, Any>("userId" to "u1", "caption" to "Hello")
+        val fullPayload = basePayload + mapOf(
+            "musicClipStartSec" to 5L,
+            "musicClipDurationSec" to 30L,
+        )
+
+        assertTrue(isPermissionDeniedError(RuntimeException("PERMISSION_DENIED: Missing or insufficient permissions.")))
+        assertFalse(isPermissionDeniedError(IOException("network down")))
+
+        val attempts = mutableListOf<Map<String, Any>>()
+        val savedWithClip = writeVideoWithClipFallback(
+            fullPayload = fullPayload,
+            basePayload = basePayload,
+            writePayload = { data ->
+                attempts.add(data)
+                if (data.containsKey("musicClipStartSec")) {
+                    throw RuntimeException("PERMISSION_DENIED: Missing or insufficient permissions.")
+                }
+            },
+        )
+        assertFalse(savedWithClip)
+        assertEquals(2, attempts.size)
+        assertTrue(attempts[0].containsKey("musicClipStartSec"))
+        assertFalse(attempts[1].containsKey("musicClipStartSec"))
+        assertFalse(attempts[1].containsKey("musicClipDurationSec"))
+
+        // Non-permission errors must NOT retry silently
+        var ioFailed = false
+        try {
+            writeVideoWithClipFallback(
+                fullPayload = fullPayload,
+                basePayload = basePayload,
+                writePayload = { throw IOException("timeout") },
+            )
+        } catch (_: IOException) {
+            ioFailed = true
+        }
+        assertTrue(ioFailed)
+    }
+
+    @Test
+    fun mergeForYouFeedShowsOwnPendingUploadImmediatelyAndExcludesRemoved() {
+        val approvedOther = VideoRecord(
+            id = "v_other_approved",
+            userId = "u2",
+            status = "approved",
+            caption = "Other approved",
+            createdAt = Timestamp(100L, 0),
+        )
+        val ownPendingNew = VideoRecord(
+            id = "v_my_pending",
+            userId = "u1",
+            status = "pending",
+            caption = "My fresh upload",
+            createdAt = Timestamp(200L, 0),
+        )
+        val ownRemoved = VideoRecord(
+            id = "v_my_removed",
+            userId = "u1",
+            status = "removed",
+            caption = "Deleted video",
+            createdAt = Timestamp(300L, 0),
+        )
+        val ownDuplicateInBothApproved = VideoRecord(
+            id = "v_both",
+            userId = "u1",
+            status = "approved",
+            caption = "Approved copy",
+            createdAt = Timestamp(150L, 0),
+        )
+        val ownDuplicateInBothPending = ownDuplicateInBothApproved.copy(status = "pending", caption = "Pending copy")
+
+        val merged = FeedAndSocialHelpers.mergeForYouFeed(
+            approvedVideos = listOf(approvedOther, ownDuplicateInBothApproved),
+            myVideos = listOf(ownPendingNew, ownRemoved, ownDuplicateInBothPending),
+            currentUserId = "u1",
+        )
+        assertEquals(listOf("v_my_pending", "v_both", "v_other_approved"), merged.map { it.id })
+        assertEquals("approved", merged.first { it.id == "v_both" }.status)
     }
 }

@@ -202,7 +202,20 @@ class IndiaTikTokRepository(
         db.collection("Videos")
             .whereEqualTo("userId", uid)
             .snapshots()
-            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
+            .map { snap ->
+                val parsed = ArrayList<VideoRecord>(snap.documents.size)
+                snap.documents.forEach { doc ->
+                    val primary = runCatching {
+                        doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+                    if (primary != null) {
+                        parsed.add(if (primary.id.isBlank()) primary.copy(id = doc.id) else primary)
+                    } else {
+                        parseVideoFallback(doc)?.let(parsed::add)
+                    }
+                }
+                parsed
+            }
 
     fun observeAllVideosForModeration(): Flow<List<VideoRecord>> =
         db.collection("Videos")
@@ -657,9 +670,9 @@ class IndiaTikTokRepository(
             currentStage = "Step 5 (Firestore document save)"
             emitStep(5, UploadStepStatus.RUNNING, "Creating Videos/${docRef.id}…", "", "")
             reportProgress(1f, "Step 5: Saving video details to Cloud Firestore…", 0L, 0L)
-            val effectiveDuration = 0L
+            val effectiveDuration = durationSec.coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
             val cleanPreviewUrl = musicPreviewUrl.trim().take(1000)
-            val payload = mapOf(
+            val basePayload = mapOf(
                 "userId" to uid,
                 "creatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
                 "creatorDisplayName" to creatorDisplayName.ifBlank { creatorUsername }.take(60),
@@ -675,8 +688,6 @@ class IndiaTikTokRepository(
                 "songTitle" to sanitizeVideoSongTitle(songTitle),
                 "singerName" to sanitizeVideoSingerName(singerName),
                 "musicPreviewUrl" to cleanPreviewUrl.ifBlank { null },
-                "musicClipStartSec" to musicClipStartSec.coerceIn(0L, 600L),
-                "musicClipDurationSec" to musicClipDurationSec.coerceIn(0L, 600L),
                 "posterKey" to posterKey.take(64),
                 "languageCode" to languageCode.take(16),
                 "category" to category.take(40),
@@ -700,8 +711,22 @@ class IndiaTikTokRepository(
                 "updatedAt" to FieldValue.serverTimestamp(),
             ).filterValues { it != null } as Map<String, Any>
 
-            docRef.set(payload).await()
-            emitStep(5, UploadStepStatus.PASS, "Document ID: ${docRef.id}", "", "")
+            val fullPayload = basePayload + mapOf(
+                "musicClipStartSec" to musicClipStartSec.coerceIn(0L, 600L),
+                "musicClipDurationSec" to musicClipDurationSec.coerceIn(0L, 600L),
+            )
+
+            val savedWithClipFields = writeVideoWithClipFallback(
+                fullPayload = fullPayload,
+                basePayload = basePayload,
+                writePayload = { data -> docRef.set(data).await() },
+            )
+            val stepDetail = if (savedWithClipFields) {
+                "Document ID: ${docRef.id}"
+            } else {
+                "Document ID: ${docRef.id} (saved without clip fields — update firestore.rules to store clip timing)"
+            }
+            emitStep(5, UploadStepStatus.PASS, stepDetail, "", "")
             reportProgress(1f, "Upload complete · Document ID: ${docRef.id}", 0L, 0L)
 
             // Secondary hashtag index writes are fail-open so a tag hiccup never masks a created pending video.
@@ -2651,3 +2676,51 @@ fun <T> Flow<T>.unwrapFirestoreUiState(fallbackMessage: String): Flow<UiState<T>
             if (firestoreError == null && error is CancellationException) throw error
             emit(UiState.Error(friendlyErrorMessage(firestoreError ?: error, fallbackMessage)))
         }
+
+internal fun isPermissionDeniedError(t: Throwable?): Boolean {
+    var cur: Throwable? = t
+    while (cur != null) {
+        if (cur is FirebaseFirestoreException &&
+            cur.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+        ) {
+            return true
+        }
+        val msg = cur.message.orEmpty()
+        if (msg.contains("PERMISSION_DENIED", ignoreCase = true) ||
+            msg.contains("Missing or insufficient permissions", ignoreCase = true)
+        ) {
+            return true
+        }
+        cur = cur.cause
+    }
+    return false
+}
+
+/**
+ * Attempts to write a video document with optional audio clip fields.
+ * If the deployed Firestore rules reject the document with PERMISSION_DENIED,
+ * automatically retries once with [basePayload] (without clip fields) so upload never fails because of them.
+ * Returns true if saved with clip fields, false if saved via fallback without clip fields.
+ */
+internal suspend fun writeVideoWithClipFallback(
+    fullPayload: Map<String, Any>,
+    basePayload: Map<String, Any>,
+    writePayload: suspend (Map<String, Any>) -> Unit,
+): Boolean {
+    return try {
+        writePayload(fullPayload)
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        if (!isPermissionDeniedError(t)) throw t
+        runCatching {
+            Log.w(
+                "VideoUpload",
+                "Step 5 PERMISSION_DENIED with clip fields; retrying without musicClipStartSec/musicClipDurationSec",
+            )
+        }
+        writePayload(basePayload)
+        false
+    }
+}

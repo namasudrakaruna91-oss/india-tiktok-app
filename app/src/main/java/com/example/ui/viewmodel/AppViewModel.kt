@@ -61,6 +61,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -228,67 +229,6 @@ class AppViewModel(
     private val _optimisticLikeCounts = MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
     private val _optimisticCommentDeltas = MutableStateFlow<Map<String, Pair<Long, Long>>>(emptyMap())
 
-    val feedVideos: StateFlow<List<VideoRecord>> = combine(
-        approvedVideosRemote,
-        _locallyFlaggedAdultIds,
-        _viewedBaselineCounts,
-        _optimisticLikeCounts,
-        _optimisticCommentDeltas,
-    ) { state, flaggedIds, viewBaselines, likeCounts, commentDeltas ->
-        when (state) {
-            is UiState.Loading -> {
-                android.util.Log.d("KabrazoFeed", "feedVideos: loading approved videos from Firestore...")
-                emptyList()
-            }
-            is UiState.Error -> {
-                android.util.Log.w("KabrazoFeed", "feedVideos: Firestore error=${state.message}")
-                emptyList()
-            }
-            is UiState.Success -> {
-                val rawList = state.data
-                val approvedOnly = rawList.filter { it.status.trim().equals("approved", ignoreCase = true) }
-                val deduped = FeedAndSocialHelpers.deduplicateVideos(approvedOnly)
-                val safeRemote = deduped.filter { video ->
-                    val safe = AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(video, flaggedIds)
-                    if (!safe) {
-                        android.util.Log.d(
-                            "KabrazoFeed",
-                            "feedVideos filtered out id=${video.id} copyright=${video.copyrightStatus} caption=${video.caption.take(40)}",
-                        )
-                    }
-                    safe
-                }.sortedWith(
-                    compareByDescending<VideoRecord> { it.createdAt?.toDate()?.time ?: 0L }
-                        .thenByDescending { it.id },
-                )
-                android.util.Log.d(
-                    "KabrazoFeed",
-                    "feedVideos summary: raw=${rawList.size}, approved=${approvedOnly.size}, deduped=${deduped.size}, final=${safeRemote.size}, ids=${safeRemote.map { it.id }}",
-                )
-                val withViews = FeedAndSocialHelpers.applySessionViewBoost(safeRemote, viewBaselines)
-                val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
-                FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas)
-            }
-        }
-    }
-        .stateIn(
-            viewModelScope,
-            SharingStarted.WhileSubscribed(5000L),
-            emptyList(),
-        )
-
-    val paginatedFeedSlice: StateFlow<PaginatedFeedSlice> = combine(feedVideos, _feedPageCount) { all, pageCount ->
-        FeedAndSocialHelpers.deduplicateAndPaginateVideos(
-            videos = all,
-            pageSize = FeedAndSocialHelpers.DEFAULT_FEED_PAGE_SIZE,
-            pageCount = pageCount,
-        )
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000L),
-        PaginatedFeedSlice(items = emptyList(), hasMore = false, totalUnique = 0),
-    )
-
     private val _profileVideosRefreshTrigger = MutableStateFlow(0)
 
     fun refreshProfileVideos() {
@@ -312,6 +252,60 @@ class AppViewModel(
                 state
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    private val myVideosForFeed: Flow<List<VideoRecord>> =
+        myVideos.map { state -> (state as? UiState.Success)?.data.orEmpty() }
+
+    val feedVideos: StateFlow<List<VideoRecord>> = combine(
+        approvedVideosRemote,
+        myVideosForFeed,
+        _locallyFlaggedAdultIds,
+        _viewedBaselineCounts,
+        _optimisticLikeCounts,
+    ) { state, ownVideos, flaggedIds, viewBaselines, likeCounts ->
+        val approvedRaw = when (state) {
+            is UiState.Loading -> {
+                android.util.Log.d("KabrazoFeed", "feedVideos: loading approved videos (own=${ownVideos.size})")
+                emptyList()
+            }
+            is UiState.Error -> {
+                android.util.Log.w("KabrazoFeed", "feedVideos: Firestore error=${state.message} (showing own=${ownVideos.size})")
+                emptyList()
+            }
+            is UiState.Success -> state.data
+        }
+        val merged = FeedAndSocialHelpers.mergeForYouFeed(
+            approvedVideos = approvedRaw,
+            myVideos = ownVideos,
+            currentUserId = currentUserId,
+            flaggedAdultIds = flaggedIds,
+        )
+        android.util.Log.d(
+            "KabrazoFeed",
+            "feedVideos summary: approvedRaw=${approvedRaw.size}, own=${ownVideos.size}, final=${merged.size}, ids=${merged.map { it.id }}",
+        )
+        val withViews = FeedAndSocialHelpers.applySessionViewBoost(merged, viewBaselines)
+        FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
+    }.combine(_optimisticCommentDeltas) { videos, commentDeltas ->
+        FeedAndSocialHelpers.applySessionCommentDeltas(videos, commentDeltas)
+    }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            emptyList(),
+        )
+
+    val paginatedFeedSlice: StateFlow<PaginatedFeedSlice> = combine(feedVideos, _feedPageCount) { all, pageCount ->
+        FeedAndSocialHelpers.deduplicateAndPaginateVideos(
+            videos = all,
+            pageSize = FeedAndSocialHelpers.DEFAULT_FEED_PAGE_SIZE,
+            pageCount = pageCount,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        PaginatedFeedSlice(items = emptyList(), hasMore = false, totalUnique = 0),
+    )
 
     val moderationVideos: StateFlow<UiState<List<VideoRecord>>> =
         (if (isVerifiedOwner) repository.observeAllVideosForModeration() else repository.observeMyVideos(currentUserId))

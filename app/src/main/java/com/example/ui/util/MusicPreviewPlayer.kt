@@ -30,7 +30,7 @@ data class MusicClipWindow(
  * preview, in-app camera recording, upload persistence, and feed playback.
  */
 object MusicClipHelper {
-    val CLIP_DURATION_OPTIONS_SEC: List<Long> = listOf(15L, 30L, 60L)
+    val CLIP_DURATION_OPTIONS_SEC: List<Long> = listOf(15L, 30L, 60L, 120L)
     const val DEFAULT_CLIP_DURATION_SEC: Long = 30L
 
     fun computeClipWindow(
@@ -52,6 +52,28 @@ object MusicClipHelper {
             )
         }
 
+        // If the chosen clip duration is longer than the preview stream (e.g. 60s or 120s video
+        // using a ~23–30s iTunes preview), honor the requested start offset inside the preview
+        // (leaving at least 3s playable) and play through the end so looping fills the full video.
+        if (requestedDurMs >= trackDurationMs) {
+            val minPlayableMs = minOf(3_000L, trackDurationMs)
+            val maxStartMs = (trackDurationMs - minPlayableMs).coerceAtLeast(0L)
+            val effectiveStartMs = if (safeRequestedStartMs <= maxStartMs) {
+                safeRequestedStartMs
+            } else {
+                0L
+            }
+            val effectiveEndMs = trackDurationMs
+            val isTrimmed = effectiveStartMs > 0L
+            return MusicClipWindow(
+                startMs = effectiveStartMs,
+                durationMs = (effectiveEndMs - effectiveStartMs).coerceAtLeast(0L),
+                endMs = effectiveEndMs,
+                maxStartSec = (maxStartMs / 1000L).coerceAtLeast(0L),
+                isTrimmed = isTrimmed,
+            )
+        }
+
         val effectiveDurMs = requestedDurMs.coerceAtMost(trackDurationMs).coerceAtLeast(1_000L.coerceAtMost(trackDurationMs))
         val maxStartMs = (trackDurationMs - effectiveDurMs).coerceAtLeast(0L)
         val effectiveStartMs = safeRequestedStartMs.coerceIn(0L, maxStartMs)
@@ -69,6 +91,13 @@ object MusicClipHelper {
     fun effectiveClipDurationSec(track: MusicTrackRecord): Long {
         if (track.clipDurationSec > 0L) return track.clipDurationSec
         return DEFAULT_CLIP_DURATION_SEC
+    }
+
+    /** Formats clip timing as "Clip: 0:05 to 0:35". */
+    fun formatClipTiming(startSec: Long, durationSec: Long): String {
+        val safeDur = if (durationSec > 0L) durationSec else DEFAULT_CLIP_DURATION_SEC
+        val safeStart = startSec.coerceAtLeast(0L)
+        return "Clip: ${formatDurationSeconds(safeStart)} to ${formatDurationSeconds(safeStart + safeDur)}"
     }
 
     fun formatClipBadge(startSec: Long, durationSec: Long): String {

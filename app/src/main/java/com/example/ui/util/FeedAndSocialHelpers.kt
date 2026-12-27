@@ -156,6 +156,45 @@ object FeedAndSocialHelpers {
         }
     }
 
+    /**
+     * Merges approved discovery videos with the current user's own uploaded videos (pending/draft/approved),
+     * excluding removed/rejected items and keeping the newest videos first without duplicates.
+     */
+    fun mergeForYouFeed(
+        approvedVideos: List<VideoRecord>,
+        myVideos: List<VideoRecord>,
+        currentUserId: String,
+        flaggedAdultIds: Set<String> = emptySet(),
+    ): List<VideoRecord> {
+        val approvedOnly = approvedVideos.filter { video ->
+            video.status.trim().equals("approved", ignoreCase = true) &&
+                AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(video, flaggedAdultIds)
+        }
+        val cleanUid = currentUserId.trim()
+        val ownVisible = if (cleanUid.isEmpty()) {
+            emptyList()
+        } else {
+            myVideos.filter { video ->
+                val isOwn = video.userId.trim() == cleanUid || video.userId.isBlank()
+                val status = video.status.trim().lowercase()
+                val notHidden = status != "removed" && status != "rejected"
+                isOwn && notHidden && video.copyrightStatus != "blocked"
+            }
+        }
+        // Prefer approved records when both lists contain the same ID; keep all unique IDs.
+        val byId = LinkedHashMap<String, VideoRecord>()
+        approvedOnly.forEach { v -> if (v.id.isNotBlank()) byId[v.id] = v }
+        ownVisible.forEach { v ->
+            if (v.id.isNotBlank() && !byId.containsKey(v.id)) {
+                byId[v.id] = v
+            }
+        }
+        return byId.values.sortedWith(
+            compareByDescending<VideoRecord> { it.createdAt?.toDate()?.time ?: 0L }
+                .thenByDescending { it.id },
+        )
+    }
+
     fun deduplicateAndPaginateVideos(
         videos: List<VideoRecord>,
         pageSize: Int = DEFAULT_FEED_PAGE_SIZE,

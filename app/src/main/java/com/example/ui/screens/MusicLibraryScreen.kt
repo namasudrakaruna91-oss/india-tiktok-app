@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +63,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -202,9 +206,9 @@ fun MusicLibraryScreen(
                     else -> "Online Music Search"
                 },
                 subtitle = if (pendingClipTrack != null) {
-                    "Pick 15s, 30s, or 60s and drag start slider"
+                    "Pick 15s, 30s, 60s, or 120s and slide to choose clip"
                 } else {
-                    "iTunes + Audius previews · Tap any song to preview"
+                    "iTunes + Audius · Tap any song to select clip"
                 },
                 logoSize = IndiaTikTokLogoSize.SMALL,
                 modifier = Modifier.weight(1f),
@@ -403,7 +407,7 @@ fun MusicPickerSheet(
                         )
                         Text(
                             if (pendingClipTrack != null) {
-                                "Pick 15s, 30s, or 60s and drag start slider"
+                                "Pick 15s, 30s, 60s, or 120s and slide to choose clip"
                             } else {
                                 "iTunes + Audius live previews · Attach clip to your video"
                             },
@@ -780,7 +784,7 @@ fun MusicTrackCard(
     val currentMs = if (isActive) (playback.positionMs - clipStartMs).coerceIn(0L, maxOf(totalMs, 1L)) else 0L
 
     Surface(
-        onClick = onTogglePlay,
+        onClick = onUseTrack,
         color = NoirSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, if (isSelected || isPlaying) CrimsonPrimary else NoirBorder),
@@ -1028,7 +1032,7 @@ private fun SongClipSelectorContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = MusicClipHelper.formatClipBadge(safeStartSec, selectedDurationSec),
+                        text = MusicClipHelper.formatClipTiming(safeStartSec, selectedDurationSec),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = CrimsonPrimary,
                     )
@@ -1076,7 +1080,22 @@ private fun SongClipSelectorContent(
             }
         }
 
-        // Start-time slider
+        // Waveform & start-time slider
+        val waveformBars = remember(track.id) {
+            val seed = track.id.hashCode()
+            List(36) { idx ->
+                val raw = kotlin.math.abs((seed * 31 + idx * 17) % 100)
+                0.22f + (raw / 100f) * 0.78f
+            }
+        }
+        val windowStartFrac = (safeStartSec.toFloat() / maxOf(knownSongDurationSec, 1L).toFloat()).coerceIn(0f, 1f)
+        val windowEndFrac = (endSec.toFloat() / maxOf(knownSongDurationSec, 1L).toFloat()).coerceIn(windowStartFrac, 1f)
+        val playheadFrac = if (isActive && playback.durationMs > 0L) {
+            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            -1f
+        }
+
         Surface(
             color = NoirSurfaceElevated,
             shape = RoundedCornerShape(16.dp),
@@ -1085,19 +1104,52 @@ private fun SongClipSelectorContent(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Where should the clip start?",
+                    text = "Slide to choose clip start",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = NoirTextPrimary,
                 )
                 Text(
-                    text = "Start: ${formatDurationSeconds(safeStartSec)} · End: ${formatDurationSeconds(endSec)} (${selectedDurationSec}s clip)",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = MusicClipHelper.formatClipTiming(safeStartSec, selectedDurationSec),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = SuccessGreen,
                     modifier = Modifier.testTag("clip_window_readout"),
                 )
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                        .testTag("clip_waveform_view"),
+                ) {
+                    val count = waveformBars.size
+                    val slotW = size.width / count.toFloat()
+                    val barW = (slotW * 0.58f).coerceAtLeast(3f)
+                    val radius = CornerRadius(barW / 2f, barW / 2f)
+                    waveformBars.forEachIndexed { idx, amp ->
+                        val frac = (idx + 0.5f) / count.toFloat()
+                        val insideClip = frac in windowStartFrac..windowEndFrac
+                        val barH = (size.height * amp).coerceAtLeast(8f)
+                        val x = idx * slotW + (slotW - barW) / 2f
+                        val y = (size.height - barH) / 2f
+                        drawRoundRect(
+                            color = if (insideClip) CrimsonPrimary else NoirBorder,
+                            topLeft = Offset(x, y),
+                            size = Size(barW, barH),
+                            cornerRadius = radius,
+                        )
+                    }
+                    if (playheadFrac >= 0f) {
+                        val px = playheadFrac * size.width
+                        drawLine(
+                            color = SuccessGreen,
+                            start = Offset(px, 0f),
+                            end = Offset(px, size.height),
+                            strokeWidth = 3f,
+                        )
+                    }
+                }
                 Slider(
                     value = safeStartSec.toFloat(),
                     onValueChange = { raw ->
@@ -1139,9 +1191,9 @@ private fun SongClipSelectorContent(
                         color = NoirTextMuted,
                     )
                 }
-                if (isItunesPreview && (safeStartSec + selectedDurationSec > 30L)) {
+                if (isItunesPreview && (selectedDurationSec > 30L || safeStartSec + selectedDurationSec > 30L)) {
                     Text(
-                        text = "Note: iTunes online preview streams are up to 30s long. Your chosen start time and ${selectedDurationSec}s clip length are still saved with the video.",
+                        text = "iTunes preview is ~23–30s. The selected part will loop automatically to fill your full ${selectedDurationSec}s video.",
                         style = MaterialTheme.typography.labelSmall,
                         color = WarningAmber,
                     )
