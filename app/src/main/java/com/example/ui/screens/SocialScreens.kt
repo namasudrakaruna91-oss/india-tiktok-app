@@ -9,6 +9,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -347,7 +349,7 @@ fun ProfileScreen(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                    val gridScrollIndex = if (lastUploadLog.hasEntry) 2 else 1
+                    val gridScrollIndex = 1
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -409,14 +411,6 @@ fun ProfileScreen(
                         }
                     }
                 }
-            }
-        }
-        if (lastUploadLog.hasEntry) {
-            item {
-                LastUploadCrashLogCard(
-                    record = lastUploadLog,
-                    onClear = { vm.clearLastUploadLog(profileContext.applicationContext) },
-                )
             }
         }
         item {
@@ -764,7 +758,7 @@ fun UploadVideoScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val localAudioPlayer = remember(context) { MusicPreviewPlayer(context, scope) }
+    val localAudioPlayer = remember(context) { MusicPreviewPlayer(context.applicationContext, scope) }
     val localAudioPlayback by localAudioPlayer.state.collectAsState()
     DisposableEffect(localAudioPlayer) {
         onDispose { localAudioPlayer.release() }
@@ -780,6 +774,7 @@ fun UploadVideoScreen(
     val musicPaused = !ownerConfig.musicLibraryEnabled && !vm.isVerifiedOwner
     val selectedMusic by vm.selectedMusicForUpload.collectAsState()
     var showMusicPicker by remember { mutableStateOf(false) }
+    var showInAppCamera by remember { mutableStateOf(false) }
     var pickedUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var pickedUri by remember { mutableStateOf<Uri?>(pickedUriString?.let { runCatching { Uri.parse(it) }.getOrNull() }) }
     var pickedMeta by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
@@ -983,9 +978,18 @@ fun UploadVideoScreen(
         }
     }
 
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) launchCameraCapture()
-        else {
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val camGranted = results[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (camGranted && micGranted) {
+            pickerLaunchError = null
+            showInAppCamera = true
+        } else if (camGranted) {
+            pickerLaunchError = "Microphone permission is needed for in-app camera audio. Opening system camera instead."
+            launchCameraCapture()
+        } else {
             val msg = "Camera permission denied. Use Gallery or Files instead."
             pickerLaunchError = msg
             vm.showFeedbackMessage(msg)
@@ -1248,11 +1252,20 @@ fun UploadVideoScreen(
                         }
                         OutlinedButton(
                             onClick = {
-                                val granted = ContextCompat.checkSelfPermission(
+                                val camGranted = ContextCompat.checkSelfPermission(
                                     context, Manifest.permission.CAMERA
                                 ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) launchCameraCapture()
-                                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                val micGranted = ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (camGranted && micGranted) {
+                                    pickerLaunchError = null
+                                    showInAppCamera = true
+                                } else {
+                                    cameraPermissionLauncher.launch(
+                                        arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+                                    )
+                                }
                             },
                             border = BorderStroke(1.dp, CrimsonPrimary),
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -1809,6 +1822,26 @@ fun UploadVideoScreen(
             onDismiss = { showMusicPicker = false },
             onSelectTrack = { track -> vm.selectMusicForUpload(track) },
         )
+    }
+
+    if (showInAppCamera) {
+        Dialog(
+            onDismissRequest = { showInAppCamera = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            InAppCameraRecorderScreen(
+                vm = vm,
+                onVideoRecorded = { uri ->
+                    showInAppCamera = false
+                    acceptPickedUri(uri, "Camera")
+                },
+                onClose = { showInAppCamera = false },
+                onFallbackToGallery = {
+                    showInAppCamera = false
+                    openGalleryWithFallback()
+                },
+            )
+        }
     }
 }
 

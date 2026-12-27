@@ -115,7 +115,10 @@ import com.example.ui.util.VideoPlaybackTelemetry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.ui.util.VideoThumbnailImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 fun resolvePosterDrawable(posterKey: String): Int = when (posterKey.lowercase()) {
     "fitness" -> R.drawable.img_poster_fitness
@@ -294,23 +297,12 @@ fun VideoGridCard(
                 .fillMaxWidth()
                 .aspectRatio(9f / 14f),
         ) {
-            if (video.thumbnailUrl.isNotBlank() && MediaDownloader.isPlayableUri(video.thumbnailUrl)) {
-                AsyncImage(
-                    model = video.thumbnailUrl,
-                    contentDescription = video.caption,
-                    placeholder = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                    error = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Image(
-                    painter = painterResource(id = resolvePosterDrawable(video.posterKey)),
-                    contentDescription = video.caption,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            VideoThumbnailImage(
+                video = video,
+                fallbackDrawableRes = resolvePosterDrawable(video.posterKey),
+                contentDescription = video.caption.ifBlank { "Video thumbnail" },
+                modifier = Modifier.fillMaxSize(),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -423,6 +415,7 @@ fun VerticalVideoPlayer(
     onVideoViewed: () -> Unit = {},
     onTelemetry: (VideoPlaybackTelemetry) -> Unit = {},
     attachedAudioUrl: String = "",
+    isOwnVideo: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -463,6 +456,8 @@ fun VerticalVideoPlayer(
     val safeAttachedAudioUrl = remember(attachedAudioUrl) { attachedAudioUrl.trim() }
     val hasAttachedMusic = safeAttachedAudioUrl.isNotEmpty()
     var attachedMusicStarted by remember(video.id, safeAttachedAudioUrl) { mutableStateOf(false) }
+    var autoScrollFiredForPlay by remember(video.id, retryNonce) { mutableStateOf(false) }
+    var lastAudioFocusRequestMs by remember(video.id) { mutableStateOf(0L) }
 
     fun applyVideoTransform(view: TextureView?, vW: Int, vH: Int) {
         val target = view ?: return
@@ -516,16 +511,18 @@ fun VerticalVideoPlayer(
     }
     val audioFocusChangeListener = remember {
         AudioManager.OnAudioFocusChangeListener { focusChange ->
+            // Ignore transient loss right after we ourselves request focus for video + attached music.
+            val elapsed = System.currentTimeMillis() - lastAudioFocusRequestMs
+            if (elapsed < 1500L && focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) return@OnAudioFocusChangeListener
             when (focusChange) {
-                AudioManager.AUDIOFOCUS_LOSS,
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                -> paused = true
+                AudioManager.AUDIOFOCUS_LOSS -> paused = true
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (!hasAttachedMusic) paused = true
             }
         }
     }
     val audioFocusRequest = remember(audioFocusChangeListener) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -541,6 +538,7 @@ fun VerticalVideoPlayer(
 
     fun requestAudioFocusIfNeeded() {
         if (!currentSoundEnabled || audioManager == null) return
+        lastAudioFocusRequestMs = System.currentTimeMillis()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
                 audioManager.requestAudioFocus(audioFocusRequest)
@@ -549,7 +547,7 @@ fun VerticalVideoPlayer(
                 audioManager.requestAudioFocus(
                     audioFocusChangeListener,
                     AudioManager.STREAM_MUSIC,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK,
+                    AudioManager.AUDIOFOCUS_GAIN,
                 )
             }
         }
@@ -572,6 +570,9 @@ fun VerticalVideoPlayer(
         if (!isActive) {
             paused = false
             playbackProgress = 0f
+            autoScrollFiredForPlay = false
+        } else {
+            autoScrollFiredForPlay = false
         }
     }
 
@@ -627,7 +628,7 @@ fun VerticalVideoPlayer(
 
         if (shouldPlay && soundEnabled && (playableUrl != null || hasAttachedMusic)) {
             requestAudioFocusIfNeeded()
-        } else {
+        } else if (!isActive || !lifecycleResumed) {
             abandonAudioFocus()
         }
 
@@ -667,7 +668,7 @@ fun VerticalVideoPlayer(
         }
     }
 
-    // Track real playback position for the Cinema Noir progress bar
+    // Track real playback position for the Cinema Noir progress bar & auto-scroll completion fallback
     LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, activeMediaPlayer, videoError) {
         while (isActive && isPrepared && !paused && lifecycleResumed && videoError == null) {
             val mp = activeMediaPlayer
@@ -675,8 +676,23 @@ fun VerticalVideoPlayer(
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
                 val dur = runCatching { mp.duration.toLong() }.getOrDefault(0L)
                 playbackProgress = FeedAndSocialHelpers.computePlaybackProgress(pos, dur)
+                if (FeedAndSocialHelpers.shouldAutoAdvanceAtPosition(
+                        autoScrollEnabled = currentAutoScrollEnabled,
+                        canAutoAdvance = currentCanAutoAdvance,
+                        isActive = currentIsActive,
+                        isPrepared = isPrepared,
+                        positionMs = pos,
+                        durationMs = dur,
+                        alreadyFired = autoScrollFiredForPlay,
+                    )
+                ) {
+                    autoScrollFiredForPlay = true
+                    playbackProgress = 1f
+                    currentOnVideoCompleted()
+                    break
+                }
             }
-            delay(250L)
+            delay(200L)
         }
     }
 
@@ -814,12 +830,21 @@ fun VerticalVideoPlayer(
                                     mp.setOnCompletionListener { completedMp ->
                                         if (activeMediaPlayer !== completedMp) return@setOnCompletionListener
                                         playbackProgress = 1f
-                                        if (currentAutoScrollEnabled && currentCanAutoAdvance && currentIsActive) {
-                                            currentOnVideoCompleted()
-                                        } else if (currentIsActive && currentLifecycleResumed && !currentPaused) {
-                                            runCatching {
-                                                completedMp.seekTo(0)
-                                                completedMp.start()
+                                        audioScope.launch(Dispatchers.Main.immediate) {
+                                            if (currentAutoScrollEnabled && currentCanAutoAdvance && currentIsActive) {
+                                                if (!autoScrollFiredForPlay) {
+                                                    autoScrollFiredForPlay = true
+                                                    currentOnVideoCompleted()
+                                                }
+                                            } else if (currentIsActive && currentLifecycleResumed && !currentPaused) {
+                                                autoScrollFiredForPlay = false
+                                                runCatching {
+                                                    completedMp.seekTo(0)
+                                                    completedMp.start()
+                                                }
+                                                if (hasAttachedMusic && currentSoundEnabled) {
+                                                    runCatching { attachedMusicPlayer.seekTo(0L) }
+                                                }
                                             }
                                         }
                                     }
@@ -955,8 +980,8 @@ fun VerticalVideoPlayer(
             }
         }
 
-        // Official KABRAZO subtle feed badge (hidden when error banner occupies the slot)
-        if (videoError == null) {
+        // Show PHOTO pill only for photo posts (duplicate lower K logo removed; top header already shows KABRAZO logo)
+        if (videoError == null && isPhoto) {
             Surface(
                 color = Color(0x8809090A),
                 shape = RoundedCornerShape(8.dp),
@@ -965,24 +990,12 @@ fun VerticalVideoPlayer(
                     .align(Alignment.TopStart)
                     .padding(top = 66.dp, start = 12.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    IndiaTikTokLogo(
-                        size = IndiaTikTokLogoSize.MINI,
-                        heightOverride = 20.dp,
-                        testTag = "feed_video_logo_${video.id}",
-                    )
-                    if (isPhoto) {
-                        Text(
-                            text = "PHOTO",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = NoirTextPrimary,
-                        )
-                    }
-                }
+                Text(
+                    text = "PHOTO",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = NoirTextPrimary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
         }
 
@@ -1061,18 +1074,21 @@ fun VerticalVideoPlayer(
                             color = NoirTextPrimary,
                             modifier = Modifier.clickable(onClick = onCreatorClick),
                         )
-                        Surface(
-                            onClick = onFollow,
-                            color = if (following) NoirSurfaceElevated else CrimsonPrimary,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, if (following) NoirBorder else CrimsonPrimary),
-                        ) {
-                            Text(
-                                text = if (following) "Following" else "Follow",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = NoirTextPrimary,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                        if (!isOwnVideo) {
+                            Surface(
+                                onClick = onFollow,
+                                color = if (following) NoirSurfaceElevated else CrimsonPrimary,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, if (following) NoirBorder else CrimsonPrimary),
+                                modifier = Modifier.testTag("follow_button_${video.id}"),
+                            ) {
+                                Text(
+                                    text = if (following) "Following" else "Follow",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirTextPrimary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
                         }
                     }
 
@@ -1189,9 +1205,8 @@ fun VerticalVideoPlayer(
                 Spacer(Modifier.width(1.dp))
 
                 // Right-side social interaction stack (aligned vertically, 1dp gap)
-                val isPreview = video.id.startsWith("preview_")
-                val displayLikes = video.likesCount + if (isPreview && liked) 1L else 0L
-                val displaySaves = video.savesCount + if (isPreview && saved) 1L else 0L
+                val displayLikes = video.likesCount.coerceAtLeast(0L)
+                val displaySaves = video.savesCount.coerceAtLeast(0L)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(actionSpacing),

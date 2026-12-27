@@ -273,4 +273,78 @@ object FeedAndSocialHelpers {
             }
         }
     }
+
+    /**
+     * Returns true when [video] belongs to the signed-in user (by userId, or by username fallback
+     * when userId is absent on legacy documents).
+     */
+    fun isOwnVideo(
+        video: VideoRecord,
+        currentUserId: String,
+        currentUsername: String = "",
+    ): Boolean {
+        val uid = currentUserId.trim()
+        if (uid.isNotEmpty() && video.userId.trim() == uid) return true
+        val handle = currentUsername.trim()
+        if (video.userId.isBlank() && handle.isNotEmpty() &&
+            video.creatorUsername.trim().equals(handle, ignoreCase = true)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Applies optimistic session like-count updates immediately until Firestore confirms the
+     * target count, preventing double-counting or stale 0 counts.
+     */
+    fun applySessionLikeCounts(
+        videos: List<VideoRecord>,
+        pendingCounts: Map<String, Pair<Boolean, Long>>,
+    ): List<VideoRecord> {
+        if (pendingCounts.isEmpty()) return videos
+        return videos.map { video ->
+            val target = pendingCounts[video.id] ?: return@map video
+            val (_, expectedCount) = target
+            video.copy(likesCount = expectedCount.coerceAtLeast(0L))
+        }
+    }
+
+    /**
+     * Applies optimistic comment count deltas immediately until Firestore's snapshot reflects
+     * the updated count, preventing double-counting.
+     * Each entry maps videoId -> (baselineFirestoreCount to signedDelta).
+     */
+    fun applySessionCommentDeltas(
+        videos: List<VideoRecord>,
+        commentBaselines: Map<String, Pair<Long, Long>>,
+    ): List<VideoRecord> {
+        if (commentBaselines.isEmpty()) return videos
+        return videos.map { video ->
+            val (baseline, delta) = commentBaselines[video.id] ?: return@map video
+            if (delta == 0L) return@map video
+            val alreadySynced = (delta > 0L && video.commentsCount >= baseline + delta) ||
+                (delta < 0L && video.commentsCount <= (baseline + delta).coerceAtLeast(0L))
+            if (alreadySynced) video
+            else video.copy(commentsCount = (baseline + delta).coerceAtLeast(0L))
+        }
+    }
+
+    /**
+     * Pure fallback check used alongside MediaPlayer.OnCompletionListener so auto-scroll advances
+     * reliably even on devices where MediaPlayer suppresses onCompletion.
+     */
+    fun shouldAutoAdvanceAtPosition(
+        autoScrollEnabled: Boolean,
+        canAutoAdvance: Boolean,
+        isActive: Boolean,
+        isPrepared: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        alreadyFired: Boolean,
+    ): Boolean {
+        if (!autoScrollEnabled || !canAutoAdvance || !isActive || !isPrepared || alreadyFired) return false
+        if (durationMs < 500L) return false
+        return positionMs >= (durationMs - 250L)
+    }
 }

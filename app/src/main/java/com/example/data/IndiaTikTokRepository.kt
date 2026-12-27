@@ -2,11 +2,13 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.example.R
 import com.example.ui.util.AppUpdateAndRoleHelper
 import com.example.ui.util.MediaPickerHelper
 import com.example.ui.util.VideoFingerprint
 import com.example.ui.util.VideoFingerprintHelper
+import com.example.ui.util.VideoThumbnailHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -14,6 +16,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -94,36 +97,46 @@ class IndiaTikTokRepository(
     private fun safeId(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120).ifBlank { "item" }
 
+    private inline fun <reified T> QuerySnapshot.toObjectsSafe(): List<T> =
+        documents.mapNotNull { doc ->
+            runCatching {
+                doc.toObject(T::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.onFailure { err ->
+                Log.w("FirestoreSafe", "Skipped malformed ${T::class.java.simpleName} doc ${doc.id}: ${err.message}")
+            }.getOrNull()
+        }
+
     // --- Real-Time Observed Streams ---
 
     fun observeCurrentUser(uid: String): Flow<UserRecord?> =
         db.collection("Users").document(uid).snapshots()
-            .map { it.toObject(UserRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap ->
+                runCatching {
+                    snap.toObject(UserRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull()
+            }
 
     fun observeApprovedVideos(): Flow<List<VideoRecord>> =
         db.collection("Videos")
             .whereEqualTo("status", "approved")
             .snapshots()
-            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
 
     fun observeMyVideos(uid: String): Flow<List<VideoRecord>> =
         db.collection("Videos")
             .whereEqualTo("userId", uid)
             .snapshots()
-            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
 
     fun observeAllVideosForModeration(): Flow<List<VideoRecord>> =
         db.collection("Videos")
             .whereIn("status", listOf("pending", "approved", "rejected", "removed", "draft"))
             .snapshots()
-            .map { snap -> snap.toObjects(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
 
     suspend fun fetchVideoById(videoId: String): Result<VideoRecord?> {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return Result.success(null)
-        SeedCatalog.licensedPreviewVideos.firstOrNull { it.id == cleanId }?.let {
-            return Result.success(it)
-        }
         return runCatching {
             val snap = db.collection("Videos").document(cleanId).get().await()
             if (!snap.exists()) null
@@ -133,16 +146,16 @@ class IndiaTikTokRepository(
 
     fun observeProfiles(): Flow<List<ProfileRecord>> =
         db.collection("Profiles").snapshots()
-            .map { snap -> snap.toObjects(ProfileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<ProfileRecord>() }
 
     suspend fun fetchProfiles(): Result<List<ProfileRecord>> = runCatching {
         val snap = db.collection("Profiles").get().await()
-        snap.toObjects(ProfileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        snap.toObjectsSafe<ProfileRecord>()
     }
 
     fun observeHashtags(): Flow<List<HashtagRecord>> =
         db.collection("Hashtags").snapshots()
-            .map { snap -> snap.toObjects(HashtagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<HashtagRecord>() }
 
     fun observeMyLikes(uid: String): Flow<Set<String>> =
         db.collection("Likes").whereEqualTo("userId", uid).snapshots()
@@ -158,11 +171,11 @@ class IndiaTikTokRepository(
 
     fun observeFollowersOf(targetUserId: String): Flow<List<FollowRecord>> =
         db.collection("Follows").whereEqualTo("followingId", targetUserId).snapshots()
-            .map { snap -> snap.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<FollowRecord>() }
 
     fun observeFollowingOf(userId: String): Flow<List<FollowRecord>> =
         db.collection("Follows").whereEqualTo("followerId", userId).snapshots()
-            .map { snap -> snap.toObjects(FollowRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<FollowRecord>() }
 
     fun observeMyCommentLikes(uid: String): Flow<Set<String>> =
         db.collection("CommentLikes").whereEqualTo("userId", uid).snapshots()
@@ -174,19 +187,19 @@ class IndiaTikTokRepository(
 
     fun observeComments(videoId: String): Flow<List<CommentRecord>> =
         db.collection("Comments").whereEqualTo("videoId", videoId).snapshots()
-            .map { snap -> snap.toObjects(CommentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<CommentRecord>() }
 
     fun observeMyNotifications(uid: String): Flow<List<NotificationRecord>> =
         db.collection("Notifications").whereEqualTo("userId", uid).snapshots()
-            .map { snap -> snap.toObjects(NotificationRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<NotificationRecord>() }
 
     fun observeMySearchHistory(uid: String): Flow<List<SearchHistoryRecord>> =
         db.collection("SearchHistory").whereEqualTo("userId", uid).snapshots()
-            .map { snap -> snap.toObjects(SearchHistoryRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<SearchHistoryRecord>() }
 
     fun observeFeatureFlags(): Flow<List<FeatureFlagRecord>> =
         db.collection("FeatureFlags").snapshots()
-            .map { snap -> snap.toObjects(FeatureFlagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .map { snap -> snap.toObjectsSafe<FeatureFlagRecord>() }
 
     fun observeLanguages(): Flow<List<LanguageRecord>> =
         db.collection("Languages").snapshots()
@@ -549,16 +562,17 @@ class IndiaTikTokRepository(
                 emitStep(4, UploadStepStatus.PASS, "100% (remote)", "", "")
             }
 
-            // Bare-minimum upload: native video metadata/frame/audio fingerprinting
-            // (MediaMetadataRetriever, MediaExtractor, Bitmap.createScaledBitmap) is disabled during upload.
-            // Plain colored placeholder is rendered via posterKey; thumbnailUrl stays empty for videos.
+            // Save a real frame thumbnail for uploaded videos via Cloudinary's instant frame URL
+            // (so_0/...jpg). Non-Cloudinary videos fall back to on-demand MediaMetadataRetriever extraction.
             val copyrightClaimId = ""
             val copyrightStatus = "clear"
             val copyrightOriginalVideoId = ""
             val copyrightOriginalUserId = ""
             val copyrightMessage = ""
-            if (!isPhoto) {
-                finalThumbnailUrl = ""
+            if (!isPhoto && finalThumbnailUrl.isBlank()) {
+                finalThumbnailUrl = VideoThumbnailHelper.deriveCloudinaryThumbnailUrl(
+                    finalSecureUrl.ifBlank { finalVideoUrl }
+                )
             }
 
             currentStepNumber = 5
@@ -1049,12 +1063,24 @@ class IndiaTikTokRepository(
                 ).await()
             }
             if (updateCounter && !videoId.startsWith("preview_")) {
-                db.collection("Videos").document(videoId).update(
-                    mapOf(
-                        "likesCount" to FieldValue.increment(if (currentlyLiked) -1L else 1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+                val videoRef = db.collection("Videos").document(videoId)
+                db.runTransaction { txn ->
+                    val snap = txn.get(videoRef)
+                    if (!snap.exists()) return@runTransaction
+                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
+                    val currentCount = (snap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
+                    val delta = if (currentlyLiked) -1L else 1L
+                    val nextCount = (currentCount + delta).coerceAtLeast(0L)
+                    if (nextCount != currentCount) {
+                        txn.update(
+                            videoRef,
+                            mapOf(
+                                "likesCount" to nextCount,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        )
+                    }
+                }.await()
             }
         }
 
@@ -1175,12 +1201,20 @@ class IndiaTikTokRepository(
             ).filterValues { it != null } as Map<String, Any>
             ref.set(payload).await()
             if (updateCounter && !videoId.startsWith("preview_")) {
-                db.collection("Videos").document(videoId).update(
-                    mapOf(
-                        "commentsCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val videoRef = db.collection("Videos").document(videoId)
+                db.runTransaction { txn ->
+                    val snap = txn.get(videoRef)
+                    if (!snap.exists()) return@runTransaction
+                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
+                    val currentCount = (snap.getLong("commentsCount") ?: 0L).coerceAtLeast(0L)
+                    txn.update(
+                        videoRef,
+                        mapOf(
+                            "commentsCount" to (currentCount + 1L),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                ).await()
+                }.await()
             }
             Result.success(ref.id)
         } catch (e: CancellationException) {

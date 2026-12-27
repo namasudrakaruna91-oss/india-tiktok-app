@@ -53,13 +53,21 @@ class AudiusMusicSearchService(
             }
         }
 
+        private fun optCleanString(obj: JSONObject?, key: String): String {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+            return obj.optString(key, "").trim()
+        }
+
         suspend fun defaultFetch(urlString: String): ItunesHttpResponse = withContext(Dispatchers.IO) {
-            var currentUrl = urlString
+            var currentUrl = urlString.trim()
+            if (currentUrl.isEmpty()) return@withContext ItunesHttpResponse(statusCode = 400, body = "")
             var redirects = 0
             while (redirects < 4) {
                 var connection: HttpURLConnection? = null
                 try {
-                    connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                    val conn = URL(currentUrl).openConnection() as? HttpURLConnection
+                        ?: return@withContext ItunesHttpResponse(statusCode = 502, body = "")
+                    connection = conn.apply {
                         requestMethod = "GET"
                         instanceFollowRedirects = true
                         connectTimeout = CONNECT_TIMEOUT_MS
@@ -84,7 +92,7 @@ class AudiusMusicSearchService(
                     }
                     return@withContext ItunesHttpResponse(statusCode = code, body = body)
                 } finally {
-                    connection?.disconnect()
+                    runCatching { connection?.disconnect() }
                 }
             }
             ItunesHttpResponse(statusCode = 502, body = "")
@@ -102,36 +110,39 @@ class AudiusMusicSearchService(
             val root = JSONObject(jsonBody)
             val dataArray = root.optJSONArray("data") ?: return emptyList()
             val tracks = ArrayList<MusicTrackRecord>(dataArray.length())
+            val seenIds = HashSet<String>(dataArray.length())
             val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
             val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
 
             for (i in 0 until dataArray.length()) {
                 val item = dataArray.optJSONObject(i) ?: continue
-                if (item.has("is_streamable") && !item.optBoolean("is_streamable", true)) continue
+                if (item.has("is_streamable") && !item.isNull("is_streamable") && !item.optBoolean("is_streamable", true)) continue
 
-                val rawId = item.optString("id").trim()
-                val title = item.optString("title").trim()
+                val rawId = optCleanString(item, "id")
+                val title = optCleanString(item, "title")
                 if (rawId.isEmpty() || title.isEmpty()) continue
+                val trackId = "audius_$rawId"
+                if (!seenIds.add(trackId)) continue
 
-                val userObj = item.optJSONObject("user")
-                val artistName = userObj?.optString("name")?.trim().orEmpty()
-                    .ifBlank { userObj?.optString("handle")?.trim().orEmpty() }
+                val userObj = if (!item.isNull("user")) item.optJSONObject("user") else null
+                val artistName = optCleanString(userObj, "name")
+                    .ifBlank { optCleanString(userObj, "handle") }
                     .ifBlank { "Audius Artist" }
 
-                val artworkObj = item.optJSONObject("artwork")
+                val artworkObj = if (!item.isNull("artwork")) item.optJSONObject("artwork") else null
                 val coverUrl = sequenceOf("480x480", "150x150", "1000x1000")
-                    .mapNotNull { key -> artworkObj?.optString(key)?.trim()?.takeIf { it.startsWith("http") } }
+                    .mapNotNull { key -> optCleanString(artworkObj, key).takeIf { it.startsWith("https://", ignoreCase = true) } }
                     .firstOrNull()
                     .orEmpty()
 
-                val durationSec = item.optLong("duration", 0L).coerceAtLeast(0L)
-                val genre = item.optString("genre").trim().ifBlank { "Music" }
+                val durationSec = if (!item.isNull("duration")) item.optLong("duration", 0L).coerceAtLeast(0L) else 0L
+                val genre = optCleanString(item, "genre").ifBlank { "Music" }
                 val streamUrl = buildStreamUrl(rawId)
                 val displayLang = if (cleanLangName.isNotEmpty()) "$cleanLangName · Audius" else "Audius Online"
 
                 tracks.add(
                     MusicTrackRecord(
-                        id = "audius_$rawId",
+                        id = trackId,
                         title = title.take(120),
                         singer = artistName.take(100),
                         languageCode = cleanLangCode,

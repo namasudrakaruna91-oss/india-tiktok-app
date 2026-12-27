@@ -134,7 +134,7 @@ fun MusicLibraryScreen(
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val player = remember(context) { MusicPreviewPlayer(context, scope) }
+    val player = remember(context) { MusicPreviewPlayer(context.applicationContext, scope) }
     val playback by player.state.collectAsState()
 
     DisposableEffect(player) {
@@ -264,7 +264,7 @@ fun MusicPickerSheet(
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val player = remember(context) { MusicPreviewPlayer(context, scope) }
+    val player = remember(context) { MusicPreviewPlayer(context.applicationContext, scope) }
     val playback by player.state.collectAsState()
 
     DisposableEffect(player) {
@@ -569,14 +569,15 @@ private fun OnlineMusicSearchContent(
             }
 
             is MusicSearchUiState.Success -> {
+                val uniqueTracks = searchState.tracks.distinctBy { it.id }
                 item {
                     Text(
-                        "${searchState.tracks.size} online song${if (searchState.tracks.size == 1) "" else "s"} for \"${searchState.query}\"",
+                        "${uniqueTracks.size} online song${if (uniqueTracks.size == 1) "" else "s"} for \"${searchState.query}\"",
                         style = MaterialTheme.typography.labelLarge,
                         color = NoirTextSecondary,
                     )
                 }
-                items(searchState.tracks, key = { it.id }) { track ->
+                items(uniqueTracks, key = { it.id }) { track ->
                     MusicTrackCard(
                         track = track,
                         playback = playback,

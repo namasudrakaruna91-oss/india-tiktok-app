@@ -96,6 +96,7 @@ import com.example.ui.util.SearchEngine
 import com.example.ui.util.SearchFilter
 import com.example.ui.util.SearchSuggestionKind
 import com.example.ui.util.SoundEffectsManager
+import com.example.ui.util.VideoThumbnailImage
 import com.example.ui.util.formatDurationSeconds
 import com.example.data.SeedCatalog
 import com.example.data.UiState
@@ -152,9 +153,56 @@ fun VerticalFeedScreen(
     LaunchedEffect(soundEnabled) { soundEffects.setSoundEnabled(soundEnabled) }
     DisposableEffect(soundEffects) { onDispose { soundEffects.release() } }
 
+    val myProfile by vm.currentUser.collectAsState()
+    val myHandle = (myProfile as? UiState.Success)?.data?.username.orEmpty()
     val safeVideos = remember(videos) {
-        FeedAndSocialHelpers.deduplicateVideos(videos.ifEmpty { SeedCatalog.licensedPreviewVideos })
+        FeedAndSocialHelpers.deduplicateVideos(videos)
     }
+    if (safeVideos.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NoirBackground)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                color = NoirSurfaceElevated,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, NoirBorder),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp).testTag("empty_feed_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    IndiaTikTokLogo(
+                        size = IndiaTikTokLogoSize.MEDIUM,
+                        showBorder = true,
+                        testTag = "empty_feed_logo",
+                    )
+                    Text(
+                        text = "No videos yet",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = NoirTextPrimary,
+                    )
+                    Text(
+                        text = "Real videos uploaded by creators will appear here once approved.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NoirTextSecondary,
+                    )
+                    Button(
+                        onClick = { onNavigate(AppRoute.UPLOAD, "") },
+                        colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                        modifier = Modifier.height(48.dp).testTag("empty_feed_upload_button"),
+                    ) { Text("Upload First Video") }
+                }
+            }
+        }
+        return
+    }
+
     val startIdx = remember(initialVideoId) {
         safeVideos.indexOfFirst { it.id == initialVideoId }.coerceAtLeast(0)
     }
@@ -218,6 +266,11 @@ fun VerticalFeedScreen(
                     tracks = musicTracks,
                     directPreviewUrl = video.musicPreviewUrl,
                 ),
+                isOwnVideo = FeedAndSocialHelpers.isOwnVideo(
+                    video = video,
+                    currentUserId = vm.currentUserId,
+                    currentUsername = myHandle,
+                ),
                 isFullScreen = isFullScreen,
                 autoScrollEnabled = autoScrollEnabled,
                 canAutoAdvance = page < safeVideos.lastIndex || hasMorePages,
@@ -237,7 +290,7 @@ fun VerticalFeedScreen(
                     if (nextPage != null && pagerState.currentPage == page) {
                         scope.launch {
                             if (nextPage >= liveVideos.size - 2 && liveHasMore) onLoadMore()
-                            pagerState.animateScrollToPage(nextPage)
+                            runCatching { pagerState.animateScrollToPage(nextPage) }
                         }
                     } else if (liveHasMore && currentAutoScrollEnabled) {
                         onLoadMore()
@@ -331,12 +384,13 @@ fun VerticalFeedScreen(
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
+                val liveCommentCount = safeVideos.firstOrNull { it.id == target.id }?.commentsCount ?: target.commentsCount
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text("Comments (${comments.size})", style = MaterialTheme.typography.titleMedium)
+                    Text("Comments (${maxOf(comments.size.toLong(), liveCommentCount)})", style = MaterialTheme.typography.titleMedium)
                     IconButton(onClick = { commentVideo = null; replyTargetId = ""; replyTargetUser = "" }) {
                         Icon(Icons.Filled.Close, contentDescription = "Close comments", tint = NoirTextSecondary)
                     }
@@ -731,7 +785,7 @@ fun SearchScreen(
 
     val context = LocalContext.current
     val previewScope = rememberCoroutineScope()
-    val previewPlayer = remember(context) { MusicPreviewPlayer(context, previewScope) }
+    val previewPlayer = remember(context) { MusicPreviewPlayer(context.applicationContext, previewScope) }
     val previewPlayback by previewPlayer.state.collectAsState()
 
     DisposableEffect(previewPlayer) {
@@ -751,37 +805,56 @@ fun SearchScreen(
         else SeedCatalog.defaultLanguages.firstOrNull { it.code.equals(activeLang, ignoreCase = true) }?.name.orEmpty()
     }
 
-    val activeOnlineSongs = (onlineMusicState as? MusicSearchUiState.Success)?.tracks.orEmpty()
+    // Immutable local snapshot prevents ClassCastException during LazyColumn layout when state updates mid-frame
+    val currentMusicState = onlineMusicState
+    val activeOnlineSongs = (currentMusicState as? MusicSearchUiState.Success)?.tracks.orEmpty()
 
     val searchVideos = remember(videos) {
-        val coveredLangs = videos.map { it.languageCode.lowercase() }.toSet()
-        val extras = SeedCatalog.allLanguagePreviewVideos.filter { it.languageCode.lowercase() !in coveredLangs }
-        (videos + extras).distinctBy { it.id }
+        FeedAndSocialHelpers.deduplicateVideos(videos)
     }
 
-    val results = remember(searchVideos, profiles, hashtagDocs, activeOnlineSongs, flaggedAdultIds, query, activeFilter, activeLang) {
-        SearchEngine.search(
-            rawQuery = query,
-            videos = searchVideos,
-            profiles = profiles,
-            hashtagDocs = hashtagDocs,
-            filter = activeFilter,
-            musicTracks = activeOnlineSongs,
+    val searchComputation = remember(searchVideos, profiles, hashtagDocs, activeOnlineSongs, flaggedAdultIds, query, activeFilter, activeLang) {
+        runCatching {
+            SearchEngine.search(
+                rawQuery = query,
+                videos = searchVideos,
+                profiles = profiles,
+                hashtagDocs = hashtagDocs,
+                filter = activeFilter,
+                musicTracks = activeOnlineSongs,
+                languageFilter = activeLang,
+                blockedVideoIds = flaggedAdultIds,
+            )
+        }
+    }
+    val searchRuntimeError = searchComputation.exceptionOrNull()?.let {
+        it.localizedMessage ?: "Search encountered an unexpected error. Please try again."
+    }
+    val results = searchComputation.getOrElse {
+        com.example.ui.util.SearchResults(
+            query = query.trim(),
+            normalizedQuery = "",
+            creators = emptyList(),
+            videos = emptyList(),
+            hashtags = emptyList(),
+            categories = emptyList(),
+            songs = emptyList(),
             languageFilter = activeLang,
-            blockedVideoIds = flaggedAdultIds,
         )
     }
 
     val suggestions = remember(searchVideos, profiles, hashtagDocs, activeOnlineSongs, flaggedAdultIds, history, query) {
-        SearchEngine.buildSuggestions(
-            rawQuery = query,
-            videos = searchVideos,
-            profiles = profiles,
-            hashtagDocs = hashtagDocs,
-            recentHistory = history,
-            musicTracks = activeOnlineSongs,
-            blockedVideoIds = flaggedAdultIds,
-        )
+        runCatching {
+            SearchEngine.buildSuggestions(
+                rawQuery = query,
+                videos = searchVideos,
+                profiles = profiles,
+                hashtagDocs = hashtagDocs,
+                recentHistory = history,
+                musicTracks = activeOnlineSongs,
+                blockedVideoIds = flaggedAdultIds,
+            )
+        }.getOrDefault(emptyList())
     }
 
     val clearSearch: () -> Unit = {
@@ -792,8 +865,9 @@ fun SearchScreen(
         vm.clearOnlineMusicSearch()
     }
 
-    val isSearchingMusicOnline = onlineMusicState is MusicSearchUiState.Loading
-    val onlineMusicError = onlineMusicState as? MusicSearchUiState.Error
+    val loadingMusicState = currentMusicState as? MusicSearchUiState.Loading
+    val isSearchingMusicOnline = loadingMusicState != null
+    val onlineMusicError = currentMusicState as? MusicSearchUiState.Error
     val waitingOnMusic = (activeFilter == SearchFilter.MUSIC || activeFilter == SearchFilter.ALL) && isSearchingMusicOnline
     val waitingOnCreators = (activeFilter == SearchFilter.CREATORS) && profilesLoading && results.creators.isEmpty()
     val musicErrorBlocksEmpty = (activeFilter == SearchFilter.MUSIC || (activeFilter == SearchFilter.ALL && results.isEmpty)) && onlineMusicError != null
@@ -1097,8 +1171,30 @@ fun SearchScreen(
                     }
                 }
             }
-        } else if ((activeFilter == SearchFilter.MUSIC || (activeFilter == SearchFilter.ALL && results.isEmpty)) && waitingOnMusic) {
-            val loadingMusic = onlineMusicState as MusicSearchUiState.Loading
+        } else if (searchRuntimeError != null) {
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_runtime_error"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Search error", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
+                        Text(searchRuntimeError, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        OutlinedButton(
+                            onClick = clearSearch,
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp),
+                        ) { Text("Clear Search", color = CrimsonPrimary) }
+                    }
+                }
+            }
+        } else if ((activeFilter == SearchFilter.MUSIC || (activeFilter == SearchFilter.ALL && results.isEmpty)) && waitingOnMusic && loadingMusicState != null) {
+            val loadingQuery = loadingMusicState.query
             item {
                 Surface(
                     color = NoirSurfaceElevated,
@@ -1112,7 +1208,7 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Text("Searching Audius online for \"${loadingMusic.query}\"…", color = NoirTextSecondary)
+                        Text("Searching Audius online for \"$loadingQuery\"…", color = NoirTextSecondary)
                     }
                 }
             }
@@ -1254,8 +1350,8 @@ fun SearchScreen(
                 }
             }
 
-            if (activeFilter == SearchFilter.ALL && isSearchingMusicOnline) {
-                val loadingMusic = onlineMusicState as MusicSearchUiState.Loading
+            if (activeFilter == SearchFilter.ALL && loadingMusicState != null) {
+                val loadingQuery = loadingMusicState.query
                 item {
                     Surface(
                         color = NoirSurfaceElevated,
@@ -1269,7 +1365,7 @@ fun SearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text("Searching Audius online for \"${loadingMusic.query}\"…", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                            Text("Searching Audius online for \"$loadingQuery\"…", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
                         }
                     }
                 }
@@ -1307,16 +1403,17 @@ fun SearchScreen(
                 }
             }
 
-            if (results.songs.isNotEmpty()) {
+            val uniqueSongs = results.songs.distinctBy { it.id.ifBlank { "${it.title}_${it.singer}" } }
+            if (uniqueSongs.isNotEmpty()) {
                 item {
                     Text(
-                        "Songs (${results.songs.size})",
+                        "Songs (${uniqueSongs.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = NoirTextPrimary,
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
                     )
                 }
-                items(results.songs, key = { "song_${it.id}" }) { song ->
+                items(uniqueSongs, key = { "song_${it.id.ifBlank { "${it.title}_${it.singer}" }}" }) { song ->
                     val isActiveTrack = previewPlayback.activeTrackId == song.id
                     val isPlayingTrack = isActiveTrack && previewPlayback.isPlaying
                     val isBufferingTrack = isActiveTrack && previewPlayback.isBuffering
@@ -1405,16 +1502,17 @@ fun SearchScreen(
                 }
             }
 
-            if (results.creators.isNotEmpty()) {
+            val uniqueCreators = results.creators.distinctBy { "${it.username.lowercase()}_${it.userId}" }
+            if (uniqueCreators.isNotEmpty()) {
                 item {
                     Text(
-                        "Creators (${results.creators.size})",
+                        "Creators (${uniqueCreators.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = NoirTextPrimary,
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
                     )
                 }
-                items(results.creators, key = { "creator_${it.username}_${it.userId}" }) { c ->
+                items(uniqueCreators, key = { "creator_${it.username.lowercase()}_${it.userId}" }) { c ->
                     Surface(
                         onClick = { onNavigate(AppRoute.CREATOR_PROFILE, c.username.ifBlank { c.userId }) },
                         color = NoirSurfaceElevated,
@@ -1478,7 +1576,8 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(results.categories, key = { "cat_${it.category}" }) { cat ->
+                        val uniqueCategories = results.categories.distinctBy { it.category.lowercase() }
+                        items(uniqueCategories, key = { "cat_${it.category.lowercase()}" }) { cat ->
                             Surface(
                                 onClick = {
                                     query = cat.category
@@ -1518,7 +1617,8 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(results.hashtags, key = { "tag_${it.tag}" }) { tag ->
+                        val uniqueHashtags = results.hashtags.distinctBy { it.tag.lowercase() }
+                        items(uniqueHashtags, key = { "tag_${it.tag.lowercase()}" }) { tag ->
                             Surface(
                                 onClick = { onNavigate(AppRoute.HASHTAG_DETAIL, tag.tag) },
                                 color = NoirSurfaceElevated,
@@ -1540,16 +1640,17 @@ fun SearchScreen(
                 }
             }
 
-            if (results.videos.isNotEmpty()) {
+            val uniqueVideos = results.videos.distinctBy { it.id }
+            if (uniqueVideos.isNotEmpty()) {
                 item {
                     Text(
-                        "Videos (${results.videos.size})",
+                        "Videos (${uniqueVideos.size})",
                         style = MaterialTheme.typography.labelLarge,
                         color = NoirTextPrimary,
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp),
                     )
                 }
-                items(results.videos, key = { "video_${it.id}" }) { v ->
+                items(uniqueVideos, key = { "video_${it.id}" }) { v ->
                     Surface(
                         onClick = { onNavigate(AppRoute.WATCH, v.id) },
                         color = NoirSurfaceElevated,
@@ -1568,23 +1669,12 @@ fun SearchScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(NoirSurface),
                             ) {
-                                if (v.thumbnailUrl.isNotBlank() && FirebaseStorageHelper.isRemoteHttpsUrl(v.thumbnailUrl)) {
-                                    AsyncImage(
-                                        model = v.thumbnailUrl,
-                                        contentDescription = v.caption.ifBlank { "Video thumbnail" },
-                                        contentScale = ContentScale.Crop,
-                                        placeholder = painterResource(id = resolvePosterDrawable(v.posterKey)),
-                                        error = painterResource(id = resolvePosterDrawable(v.posterKey)),
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    androidx.compose.foundation.Image(
-                                        painter = painterResource(id = resolvePosterDrawable(v.posterKey)),
-                                        contentDescription = v.caption.ifBlank { "Video thumbnail" },
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
+                                VideoThumbnailImage(
+                                    video = v,
+                                    fallbackDrawableRes = resolvePosterDrawable(v.posterKey),
+                                    contentDescription = v.caption.ifBlank { "Video thumbnail" },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
@@ -1621,7 +1711,7 @@ fun WatchVideoScreen(
         (myVideosState as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
     }
     val inFeed = remember(videos, inMine, videoId) {
-        if (videoId.isBlank()) videos.firstOrNull() ?: SeedCatalog.licensedPreviewVideos.first()
+        if (videoId.isBlank()) videos.firstOrNull()
         else videos.firstOrNull { it.id == videoId } ?: inMine
     }
     var resolvedVideo by remember(videoId) { mutableStateOf(inFeed) }

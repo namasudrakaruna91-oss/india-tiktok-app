@@ -224,26 +224,28 @@ class AppViewModel(
     private val _locallyFlaggedAdultIds = MutableStateFlow<Set<String>>(emptySet())
     private val viewedVideoIdsThisSession: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     private val _viewedBaselineCounts = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _optimisticLikedOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    private val _optimisticLikeCounts = MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
+    private val _optimisticCommentDeltas = MutableStateFlow<Map<String, Pair<Long, Long>>>(emptyMap())
 
     val feedVideos: StateFlow<List<VideoRecord>> = combine(
         approvedVideosRemote,
         _locallyFlaggedAdultIds,
         _viewedBaselineCounts,
-    ) { state, flaggedIds, viewBaselines ->
+        _optimisticLikeCounts,
+        _optimisticCommentDeltas,
+    ) { state, flaggedIds, viewBaselines, likeCounts, commentDeltas ->
         val remote = (state as? UiState.Success)?.data.orEmpty().filter { it.status == "approved" }
-        val combined = if (remote.isNotEmpty()) remote + SeedCatalog.licensedPreviewVideos
-        else SeedCatalog.licensedPreviewVideos
-        val boosted = FeedAndSocialHelpers.applySessionViewBoost(
-            FeedAndSocialHelpers.deduplicateVideos(combined)
-                .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) },
-            viewBaselines,
-        )
-        boosted
+        val safeRemote = FeedAndSocialHelpers.deduplicateVideos(remote)
+            .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) }
+        val withViews = FeedAndSocialHelpers.applySessionViewBoost(safeRemote, viewBaselines)
+        val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
+        FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas)
     }
         .stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(5000L),
-            SeedCatalog.licensedPreviewVideos.filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it) },
+            emptyList(),
         )
 
     val paginatedFeedSlice: StateFlow<PaginatedFeedSlice> = combine(feedVideos, _feedPageCount) { all, pageCount ->
@@ -255,7 +257,7 @@ class AppViewModel(
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
-        FeedAndSocialHelpers.deduplicateAndPaginateVideos(SeedCatalog.licensedPreviewVideos),
+        PaginatedFeedSlice(items = emptyList(), hasMore = false, totalUnique = 0),
     )
 
     private val _profileVideosRefreshTrigger = MutableStateFlow(0)
@@ -270,9 +272,13 @@ class AppViewModel(
             _profileVideosRefreshTrigger.flatMapLatest { repository.observeMyVideos(currentUserId) }
                 .unwrapFirestoreUiState("Failed to load your videos"),
             _viewedBaselineCounts,
-        ) { state, viewBaselines ->
+            _optimisticLikeCounts,
+            _optimisticCommentDeltas,
+        ) { state, viewBaselines, likeCounts, commentDeltas ->
             if (state is UiState.Success) {
-                UiState.Success(FeedAndSocialHelpers.applySessionViewBoost(state.data, viewBaselines))
+                val withViews = FeedAndSocialHelpers.applySessionViewBoost(state.data, viewBaselines)
+                val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
+                UiState.Success(FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas))
             } else {
                 state
             }
@@ -317,14 +323,21 @@ class AppViewModel(
         viewModelScope.launch {
             _profilesRefreshing.value = true
             _profilesFetchError.value = null
-            repository.fetchProfiles()
-                .onSuccess { list ->
-                    _fetchedProfiles.value = list
-                }
-                .onFailure { err ->
-                    _profilesFetchError.value = err.localizedMessage ?: "Failed to load creators from Firestore."
-                }
-            _profilesRefreshing.value = false
+            try {
+                repository.fetchProfiles()
+                    .onSuccess { list ->
+                        _fetchedProfiles.value = list
+                    }
+                    .onFailure { err ->
+                        _profilesFetchError.value = err.localizedMessage ?: "Failed to load creators from Firestore."
+                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _profilesFetchError.value = t.localizedMessage ?: "Failed to load creators from Firestore."
+            } finally {
+                _profilesRefreshing.value = false
+            }
         }
     }
 
@@ -337,10 +350,21 @@ class AppViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val likedVideoIds: StateFlow<Set<String>> =
-        repository.observeMyLikes(currentUserId)
-            .unwrapFirestoreUiState("Failed to load likes")
-            .combine(MutableStateFlow(Unit)) { st, _ -> (st as? UiState.Success)?.data.orEmpty() }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+        combine(
+            repository.observeMyLikes(currentUserId).unwrapFirestoreUiState("Failed to load likes"),
+            _optimisticLikedOverrides,
+        ) { st, overrides ->
+            val remote = (st as? UiState.Success)?.data.orEmpty()
+            if (overrides.isEmpty()) {
+                remote
+            } else {
+                val merged = remote.toMutableSet()
+                overrides.forEach { (videoId, shouldLike) ->
+                    if (shouldLike) merged.add(videoId) else merged.remove(videoId)
+                }
+                merged
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
 
     val likedCommentIds: StateFlow<Set<String>> =
         repository.observeMyCommentLikes(currentUserId)
@@ -502,15 +526,24 @@ class AppViewModel(
             return
         }
         onlineMusicSearchJob = viewModelScope.launch {
-            if (!immediate) {
-                delay(400L)
+            try {
+                if (!immediate) {
+                    delay(400L)
+                }
+                _onlineMusicSearchState.value = MusicSearchUiState.Loading(effectiveDisplay)
+                _onlineMusicSearchState.value = audiusMusicSearch.search(
+                    rawQuery = clean,
+                    languageCode = cleanLangCode,
+                    languageName = cleanLangName,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _onlineMusicSearchState.value = MusicSearchUiState.Error(
+                    query = effectiveDisplay,
+                    message = "Online music search failed: ${t.localizedMessage ?: "please try again."}",
+                )
             }
-            _onlineMusicSearchState.value = MusicSearchUiState.Loading(effectiveDisplay)
-            _onlineMusicSearchState.value = audiusMusicSearch.search(
-                rawQuery = clean,
-                languageCode = cleanLangCode,
-                languageName = cleanLangName,
-            )
         }
     }
 
@@ -959,12 +992,31 @@ class AppViewModel(
             return
         }
         if (videoId.isBlank() || !inFlightLikes.add(videoId)) return
-        val liked = videoId in likedVideoIds.value
-        val isApproved = feedVideos.value.any { it.id == videoId && it.status == "approved" }
+        val wasLiked = videoId in likedVideoIds.value
+        val targetLiked = !wasLiked
+        val currentVideo = feedVideos.value.firstOrNull { it.id == videoId }
+            ?: (myVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
+        val isApproved = currentVideo?.status == "approved"
+        val currentCount = (currentVideo?.likesCount ?: 0L).coerceAtLeast(0L)
+        val optimisticCount = (currentCount + if (targetLiked) 1L else -1L).coerceAtLeast(0L)
+
+        _optimisticLikedOverrides.value = _optimisticLikedOverrides.value + (videoId to targetLiked)
+        _optimisticLikeCounts.value = _optimisticLikeCounts.value + (videoId to (targetLiked to optimisticCount))
+
         viewModelScope.launch {
             try {
-                val res = repository.toggleLike(videoId, liked, updateCounter = isApproved)
-                if (res.isFailure) showToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to update like")
+                val res = repository.toggleLike(videoId, wasLiked, updateCounter = isApproved)
+                if (res.isFailure) {
+                    _optimisticLikedOverrides.value = _optimisticLikedOverrides.value - videoId
+                    _optimisticLikeCounts.value = _optimisticLikeCounts.value - videoId
+                    showToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to update like")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _optimisticLikedOverrides.value = _optimisticLikedOverrides.value - videoId
+                _optimisticLikeCounts.value = _optimisticLikeCounts.value - videoId
+                showToast(t.localizedMessage ?: "Failed to update like")
             } finally {
                 inFlightLikes.remove(videoId)
             }
@@ -1020,14 +1072,25 @@ class AppViewModel(
     fun deleteComment(commentId: String, videoId: String) {
         if (commentId.isBlank() || commentId.startsWith("temp_")) return
         val previous = _comments.value
-        val isApproved = feedVideos.value.any { it.id == videoId && it.status == "approved" }
+        val targetVideo = feedVideos.value.firstOrNull { it.id == videoId }
+            ?: (myVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
+        val isApproved = targetVideo?.status == "approved"
         _comments.value = previous.filterNot { it.id == commentId }
+        val prevEntry = _optimisticCommentDeltas.value[videoId]
+        val baseCount = prevEntry?.first ?: (targetVideo?.commentsCount ?: 0L).coerceAtLeast(0L)
+        val prevDelta = prevEntry?.second ?: 0L
+        _optimisticCommentDeltas.value = _optimisticCommentDeltas.value + (videoId to (baseCount to (prevDelta - 1L)))
         viewModelScope.launch {
             val res = repository.deleteComment(commentId, videoId, updateCounter = isApproved)
             if (res.isSuccess) {
                 showToast("Comment deleted")
             } else {
                 _comments.value = previous
+                if (prevEntry != null) {
+                    _optimisticCommentDeltas.value = _optimisticCommentDeltas.value + (videoId to prevEntry)
+                } else {
+                    _optimisticCommentDeltas.value = _optimisticCommentDeltas.value - videoId
+                }
                 showToast(res.exceptionOrNull()?.localizedMessage ?: "Could not delete comment")
             }
         }
@@ -1051,7 +1114,9 @@ class AppViewModel(
         val me = (currentUser.value as? UiState.Success)?.data
         val handle = me?.username ?: currentUserEmail.substringBefore("@").ifBlank { "creator" }
         val display = me?.displayName ?: currentUserDisplayName
-        val isApproved = feedVideos.value.any { it.id == videoId && it.status == "approved" }
+        val targetVideo = feedVideos.value.firstOrNull { it.id == videoId }
+            ?: (myVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
+        val isApproved = targetVideo?.status == "approved"
         val tempId = "temp_${System.currentTimeMillis()}"
         val optimistic = CommentRecord(
             id = tempId,
@@ -1063,6 +1128,10 @@ class AppViewModel(
             body = clean,
         )
         _comments.value = _comments.value + optimistic
+        val prevEntry = _optimisticCommentDeltas.value[videoId]
+        val baseCount = prevEntry?.first ?: (targetVideo?.commentsCount ?: 0L).coerceAtLeast(0L)
+        val prevDelta = prevEntry?.second ?: 0L
+        _optimisticCommentDeltas.value = _optimisticCommentDeltas.value + (videoId to (baseCount to (prevDelta + 1L)))
         viewModelScope.launch {
             val res = repository.addComment(
                 videoId = videoId,
@@ -1076,6 +1145,11 @@ class AppViewModel(
                 showToast("Comment posted")
             } else {
                 _comments.value = _comments.value.filterNot { it.id == tempId }
+                if (prevEntry != null) {
+                    _optimisticCommentDeltas.value = _optimisticCommentDeltas.value + (videoId to prevEntry)
+                } else {
+                    _optimisticCommentDeltas.value = _optimisticCommentDeltas.value - videoId
+                }
                 showToast(res.exceptionOrNull()?.localizedMessage ?: "Comment failed")
             }
         }

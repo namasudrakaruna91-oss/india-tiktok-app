@@ -78,6 +78,7 @@ class MusicPreviewPlayer(
     private var mediaPlayer: MediaPlayer? = null
     private var progressJob: Job? = null
     private var currentUrl: String = ""
+    private var shouldLoop: Boolean = false
 
     private val _state = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = _state.asStateFlow()
@@ -123,6 +124,7 @@ class MusicPreviewPlayer(
     ) {
         stopInternal()
         currentUrl = audioUrl.trim()
+        shouldLoop = loop
         if (currentUrl.isEmpty()) {
             _state.value = MusicPlaybackState(
                 activeTrackId = trackId,
@@ -173,7 +175,7 @@ class MusicPreviewPlayer(
                 try {
                     if (mediaPlayer !== player) return@setOnPreparedListener
                     val resolvedDuration = player.duration.toLong().takeIf { it > 0L } ?: initialDurationMs
-                    player.isLooping = loop
+                    player.isLooping = shouldLoop
                     player.start()
                     _state.value = _state.value.copy(
                         isPlaying = true,
@@ -193,6 +195,21 @@ class MusicPreviewPlayer(
             mp.setOnCompletionListener { player ->
                 try {
                     if (mediaPlayer !== player) return@setOnCompletionListener
+                    if (shouldLoop) {
+                        runCatching {
+                            player.isLooping = true
+                            player.seekTo(0)
+                            player.start()
+                        }
+                        _state.value = _state.value.copy(
+                            isPlaying = true,
+                            isBuffering = false,
+                            positionMs = 0L,
+                            error = null,
+                        )
+                        startProgressLoop()
+                        return@setOnCompletionListener
+                    }
                     stopProgressLoop()
                     _state.value = _state.value.copy(
                         isPlaying = false,
@@ -241,8 +258,9 @@ class MusicPreviewPlayer(
     fun resume() {
         mediaPlayer?.let { mp ->
             try {
+                mp.isLooping = shouldLoop
                 mp.start()
-                _state.value = _state.value.copy(isPlaying = true, error = null)
+                _state.value = _state.value.copy(isPlaying = true, isBuffering = false, error = null)
                 startProgressLoop()
             } catch (t: Throwable) {
                 _state.value = _state.value.copy(
@@ -277,6 +295,7 @@ class MusicPreviewPlayer(
     private fun stopInternal() {
         stopProgressLoop()
         currentUrl = ""
+        shouldLoop = false
         val mp = mediaPlayer
         mediaPlayer = null
         if (mp != null) {
