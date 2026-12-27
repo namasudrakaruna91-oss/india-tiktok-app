@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -73,6 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import com.example.data.FirebaseStorageHelper
 import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
@@ -145,7 +150,6 @@ fun MusicLibraryScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = remember(context) { MusicPreviewPlayer(context.applicationContext, scope) }
-    val playback by player.state.collectAsState()
 
     DisposableEffect(player) {
         onDispose { player.release() }
@@ -243,7 +247,6 @@ fun MusicLibraryScreen(
                 SongClipSelectorContent(
                     track = clipTrack,
                     player = player,
-                    playback = playback,
                     onBack = {
                         player.stop()
                         pendingClipTrack = null
@@ -297,7 +300,7 @@ fun MusicLibraryScreen(
                         player.stop()
                         vm.clearOnlineMusicSearch()
                     },
-                    playback = playback,
+                    player = player,
                     selectedTrackId = selectedForUpload?.id.orEmpty(),
                     isVerifiedOwner = vm.isVerifiedOwner,
                     onTogglePlay = { track ->
@@ -310,7 +313,6 @@ fun MusicLibraryScreen(
                             clipDurationMs = clipDurSec * 1000L,
                         )
                     },
-                    onSeek = { player.seekTo(it) },
                     onUseTrack = { track ->
                         player.stop()
                         pendingClipTrack = track
@@ -340,7 +342,6 @@ fun MusicPickerSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val player = remember(context) { MusicPreviewPlayer(context.applicationContext, scope) }
-    val playback by player.state.collectAsState()
 
     DisposableEffect(player) {
         onDispose { player.release() }
@@ -372,7 +373,7 @@ fun MusicPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 360.dp, max = 660.dp),
+                .fillMaxHeight(0.88f),
         ) {
             Row(
                 modifier = Modifier
@@ -425,7 +426,6 @@ fun MusicPickerSheet(
                 SongClipSelectorContent(
                     track = clipTrack,
                     player = player,
-                    playback = playback,
                     onBack = {
                         player.stop()
                         pendingClipTrack = null
@@ -480,7 +480,7 @@ fun MusicPickerSheet(
                         player.stop()
                         vm.clearOnlineMusicSearch()
                     },
-                    playback = playback,
+                    player = player,
                     selectedTrackId = selectedForUpload?.id.orEmpty(),
                     isVerifiedOwner = vm.isVerifiedOwner,
                     onTogglePlay = { track ->
@@ -493,7 +493,6 @@ fun MusicPickerSheet(
                             clipDurationMs = clipDurSec * 1000L,
                         )
                     },
-                    onSeek = { player.seekTo(it) },
                     onUseTrack = { track ->
                         player.stop()
                         pendingClipTrack = track
@@ -514,21 +513,32 @@ private fun OnlineMusicSearchContent(
     onQuickLanguage: (String, String, String) -> Unit,
     onRetry: () -> Unit,
     onClear: () -> Unit,
-    playback: MusicPlaybackState,
+    player: MusicPreviewPlayer,
     selectedTrackId: String,
     isVerifiedOwner: Boolean,
     onTogglePlay: (MusicTrackRecord) -> Unit,
-    onSeek: (Long) -> Unit,
     onUseTrack: (MusicTrackRecord) -> Unit,
     onOpenOwnerMusic: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
+    // Memoize deduplicated song list so list data is never recreated on scroll or playback ticks.
+    val uniqueTracks = remember(searchState) {
+        (searchState as? MusicSearchUiState.Success)
+            ?.tracks
+            ?.distinctBy { it.id }
+            .orEmpty()
+    }
+    val listState = rememberLazyListState()
+    val chips = remember { OnlineMusicSearchCoordinator.languageChips }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        // Fixed non-scrolling search bar + language chips so scrolling never re-measures headers
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             NoirInputField(
                 value = query,
                 onValueChange = onQueryChange,
@@ -547,12 +557,9 @@ private fun OnlineMusicSearchContent(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("music_search_input"),
             )
-        }
 
-        // Quick language category chips (trigger real iTunes + Audius online search, never offline list)
-        item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(OnlineMusicSearchCoordinator.languageChips, key = { it.code }) { chip ->
+                items(chips, key = { it.code }, contentType = { "lang_chip" }) { chip ->
                     MusicFilterChip(
                         label = chip.label,
                         selected = query.equals(chip.searchQuery, ignoreCase = true) ||
@@ -563,10 +570,8 @@ private fun OnlineMusicSearchContent(
                     }
                 }
             }
-        }
 
-        if (isVerifiedOwner && onOpenOwnerMusic != null) {
-            item {
+            if (isVerifiedOwner && onOpenOwnerMusic != null) {
                 OutlinedButton(
                     onClick = onOpenOwnerMusic,
                     border = BorderStroke(1.dp, CrimsonPrimary),
@@ -577,11 +582,25 @@ private fun OnlineMusicSearchContent(
                     Text("Manage Music Library (Owner Only)", color = CrimsonPrimary)
                 }
             }
+
+            if (searchState is MusicSearchUiState.Success) {
+                Text(
+                    "${uniqueTracks.size} online song${if (uniqueTracks.size == 1) "" else "s"} for \"${searchState.query}\"",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = NoirTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
+        // Clipped, stable LazyColumn holding strictly uniform fixed-height song rows during Success
         when (searchState) {
             is MusicSearchUiState.Idle -> {
-                item {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                     Surface(
                         color = NoirSurfaceElevated,
                         shape = RoundedCornerShape(16.dp),
@@ -606,7 +625,10 @@ private fun OnlineMusicSearchContent(
             }
 
             is MusicSearchUiState.Loading -> {
-                item {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                     Surface(
                         color = NoirSurfaceElevated,
                         shape = RoundedCornerShape(14.dp),
@@ -634,7 +656,10 @@ private fun OnlineMusicSearchContent(
             }
 
             is MusicSearchUiState.Error -> {
-                item {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                     Surface(
                         color = CrimsonSoft,
                         shape = RoundedCornerShape(14.dp),
@@ -668,7 +693,10 @@ private fun OnlineMusicSearchContent(
             }
 
             is MusicSearchUiState.Empty -> {
-                item {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                     Surface(
                         color = NoirSurfaceElevated,
                         shape = RoundedCornerShape(16.dp),
@@ -710,24 +738,34 @@ private fun OnlineMusicSearchContent(
             }
 
             is MusicSearchUiState.Success -> {
-                val uniqueTracks = searchState.tracks.distinctBy { it.id }
-                item {
-                    Text(
-                        "${uniqueTracks.size} online song${if (uniqueTracks.size == 1) "" else "s"} for \"${searchState.query}\"",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = NoirTextSecondary,
-                    )
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .testTag("music_results_list"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(
+                        items = uniqueTracks,
+                        key = { it.id },
+                        contentType = { "music_track_row" },
+                    ) { track ->
+                        val toggleLambda = remember(track.id, onTogglePlay) { { onTogglePlay(track) } }
+                        val useLambda = remember(track.id, onUseTrack) { { onUseTrack(track) } }
+                        MusicTrackCard(
+                            track = track,
+                            player = player,
+                            isSelected = track.id == selectedTrackId,
+                            onTogglePlay = toggleLambda,
+                            onUseTrack = useLambda,
+                        )
+                    }
                 }
-                items(uniqueTracks, key = { it.id }) { track ->
-                    MusicTrackCard(
-                        track = track,
-                        playback = playback,
-                        isSelected = track.id == selectedTrackId,
-                        onTogglePlay = { onTogglePlay(track) },
-                        onSeek = onSeek,
-                        onUseTrack = { onUseTrack(track) },
-                    )
-                }
+                // Non-scrolling bottom seek bar so active playback never resizes or shakes list rows
+                ActiveTrackPreviewBar(player = player, tracks = uniqueTracks)
             }
         }
     }
@@ -761,54 +799,82 @@ private fun MusicFilterChip(
     }
 }
 
+private val MUSIC_ROW_HEIGHT = 142.dp
+
+private data class RowPlayUiState(
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+)
+
 @Composable
 fun MusicTrackCard(
     track: MusicTrackRecord,
-    playback: MusicPlaybackState,
+    player: MusicPreviewPlayer,
     isSelected: Boolean,
     onTogglePlay: () -> Unit,
-    onSeek: (Long) -> Unit,
     onUseTrack: () -> Unit,
 ) {
-    val isActive = playback.activeTrackId == track.id
-    val isPlaying = isActive && playback.isPlaying
-    val isBuffering = isActive && playback.isBuffering
-    val clipDurationSec = MusicClipHelper.effectiveClipDurationSec(track)
-    val clipDurationMs = clipDurationSec * 1000L
-    val clipStartMs = if (isActive) playback.clipStartMs else (track.clipStartSec.coerceAtLeast(0L) * 1000L)
-    val totalMs = if (isActive && playback.clipEndMs > playback.clipStartMs) {
-        (playback.clipEndMs - playback.clipStartMs)
-    } else {
-        clipDurationMs
+    val context = LocalContext.current
+    val clipLabel = remember(track.id, track.clipDurationSec) {
+        MusicClipHelper.formatSongRowClipLabel(track)
     }
-    val currentMs = if (isActive) (playback.positionMs - clipStartMs).coerceIn(0L, maxOf(totalMs, 1L)) else 0L
+    val metaLabel = remember(track.languageName, track.languageCode, track.category) {
+        "${track.languageName.ifBlank { track.languageCode }} · ${track.category}"
+    }
+    val imageRequest = remember(track.coverUrl, context) {
+        if (track.coverUrl.isNotBlank() &&
+            (FirebaseStorageHelper.isRemoteHttpsUrl(track.coverUrl) || FirebaseStorageHelper.isLocalUploadableUri(track.coverUrl))
+        ) {
+            ImageRequest.Builder(context)
+                .data(track.coverUrl)
+                .size(174)
+                .crossfade(false)
+                .memoryCacheKey(track.coverUrl)
+                .diskCacheKey(track.coverUrl)
+                .build()
+        } else {
+            null
+        }
+    }
+
+    // Isolate play/pause border highlight to THIS row only (never reacts to 150ms positionMs ticks)
+    val isThisRowPlaying by remember(player, track.id) {
+        player.state
+            .map { it.activeTrackId == track.id && it.isPlaying }
+            .distinctUntilChanged()
+    }.collectAsState(initial = false)
 
     Surface(
         onClick = onUseTrack,
         color = NoirSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, if (isSelected || isPlaying) CrimsonPrimary else NoirBorder),
-        modifier = Modifier.fillMaxWidth().testTag("music_track_card_${track.id}"),
+        border = BorderStroke(1.dp, if (isSelected || isThisRowPlaying) CrimsonPrimary else NoirBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(MUSIC_ROW_HEIGHT)
+            .clipToBounds()
+            .testTag("music_track_card_${track.id}"),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().height(58.dp),
             ) {
-                // Cover art thumbnail
+                // Cover art thumbnail (fixed 58dp, no crossfade flicker)
                 Surface(
                     color = CrimsonSoft,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.size(58.dp),
+                    modifier = Modifier.size(58.dp).clipToBounds(),
                 ) {
-                    if (track.coverUrl.isNotBlank() &&
-                        (FirebaseStorageHelper.isRemoteHttpsUrl(track.coverUrl) || FirebaseStorageHelper.isLocalUploadableUri(track.coverUrl))
-                    ) {
+                    if (imageRequest != null) {
                         AsyncImage(
-                            model = track.coverUrl,
+                            model = imageRequest,
                             contentDescription = "${track.title} cover art",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp)),
@@ -820,7 +886,7 @@ fun MusicTrackCard(
                     }
                 }
 
-                // Song info
+                // Song info with strict single-line bounds to avoid double/overlapping text
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = track.title,
@@ -837,86 +903,37 @@ fun MusicTrackCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "${track.languageName.ifBlank { track.languageCode }} · ${track.category}",
+                            text = metaLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = CrimsonPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         Text(
-                            text = "· ${MusicClipHelper.formatSongRowClipLabel(track)}",
+                            text = "· $clipLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextMuted,
+                            maxLines = 1,
                         )
                     }
                 }
 
-                // Play/Pause preview button (48dp target)
-                Surface(
-                    onClick = onTogglePlay,
-                    color = if (isPlaying) CrimsonPrimary else NoirSurface,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, CrimsonPrimary),
-                    modifier = Modifier.size(48.dp).testTag("music_play_button_${track.id}"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isBuffering) {
-                            CircularProgressIndicator(
-                                color = NoirTextPrimary,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause preview" else "Play preview",
-                                tint = NoirTextPrimary,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Progress bar & seek slider when active
-            if (isActive && totalMs > 0L) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Slider(
-                        value = currentMs.toFloat(),
-                        onValueChange = { onSeek(clipStartMs + it.toLong()) },
-                        valueRange = 0f..totalMs.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = CrimsonPrimary,
-                            activeTrackColor = CrimsonPrimary,
-                            inactiveTrackColor = NoirBorder,
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(28.dp),
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(formatDurationMs(currentMs), style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
-                        Text(formatDurationMs(totalMs), style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
-                    }
-                }
-            }
-
-            val playbackError = playback.error
-            if (isActive && !playbackError.isNullOrBlank()) {
-                Text(
-                    text = playbackError,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CrimsonPrimary,
+                // Isolated per-row play button (only this button recomposes on play/pause/buffer)
+                TrackPlayButton(
+                    trackId = track.id,
+                    player = player,
+                    onTogglePlay = onTogglePlay,
                 )
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -949,14 +966,130 @@ fun MusicTrackCard(
 }
 
 @Composable
+private fun TrackPlayButton(
+    trackId: String,
+    player: MusicPreviewPlayer,
+    onTogglePlay: () -> Unit,
+) {
+    val rowPlayState by remember(player, trackId) {
+        player.state
+            .map { state ->
+                if (state.activeTrackId == trackId) {
+                    RowPlayUiState(isPlaying = state.isPlaying, isBuffering = state.isBuffering)
+                } else {
+                    RowPlayUiState()
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = RowPlayUiState())
+
+    Surface(
+        onClick = onTogglePlay,
+        color = if (rowPlayState.isPlaying) CrimsonPrimary else NoirSurface,
+        shape = CircleShape,
+        border = BorderStroke(1.dp, CrimsonPrimary),
+        modifier = Modifier.size(48.dp).testTag("music_play_button_$trackId"),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (rowPlayState.isBuffering) {
+                CircularProgressIndicator(
+                    color = NoirTextPrimary,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(20.dp),
+                )
+            } else {
+                Icon(
+                    imageVector = if (rowPlayState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (rowPlayState.isPlaying) "Pause preview" else "Play preview",
+                    tint = NoirTextPrimary,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveTrackPreviewBar(
+    player: MusicPreviewPlayer,
+    tracks: List<MusicTrackRecord>,
+) {
+    val playback by player.state.collectAsState()
+    val activeTrackId = playback.activeTrackId
+    if (activeTrackId.isBlank()) return
+    val activeTrack = remember(activeTrackId, tracks) { tracks.firstOrNull { it.id == activeTrackId } } ?: return
+    val clipStartMs = playback.clipStartMs
+    val totalMs = if (playback.clipEndMs > playback.clipStartMs) {
+        playback.clipEndMs - playback.clipStartMs
+    } else {
+        MusicClipHelper.effectiveClipDurationSec(activeTrack) * 1000L
+    }
+    val currentMs = (playback.positionMs - clipStartMs).coerceIn(0L, maxOf(totalMs, 1L))
+
+    Surface(
+        color = NoirSurface,
+        border = BorderStroke(1.dp, NoirBorder),
+        modifier = Modifier.fillMaxWidth().testTag("music_active_preview_bar"),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${activeTrack.title} · ${activeTrack.singer}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = NoirTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${formatDurationMs(currentMs)} / ${formatDurationMs(totalMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NoirTextSecondary,
+                )
+            }
+            if (totalMs > 0L) {
+                Slider(
+                    value = currentMs.toFloat(),
+                    onValueChange = { player.seekTo(clipStartMs + it.toLong()) },
+                    valueRange = 0f..totalMs.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = CrimsonPrimary,
+                        activeTrackColor = CrimsonPrimary,
+                        inactiveTrackColor = NoirBorder,
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(28.dp),
+                )
+            }
+            val playbackError = playback.error
+            if (!playbackError.isNullOrBlank()) {
+                Text(
+                    text = playbackError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CrimsonPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SongClipSelectorContent(
     track: MusicTrackRecord,
     player: MusicPreviewPlayer,
-    playback: MusicPlaybackState,
     onBack: () -> Unit,
     onConfirmClip: (MusicTrackRecord) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val playback by player.state.collectAsState()
     val initialDuration = track.clipDurationSec
         .takeIf { it in MusicClipHelper.CLIP_DURATION_OPTIONS_SEC }
         ?: MusicClipHelper.DEFAULT_CLIP_DURATION_SEC
