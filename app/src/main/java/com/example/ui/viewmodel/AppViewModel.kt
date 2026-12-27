@@ -22,7 +22,7 @@ import com.example.data.IndiaTikTokRepository
 import com.example.data.LanguageRecord
 import com.example.data.MonetizationApplicationRecord
 import com.example.data.MonetizationMilestoneRecord
-import com.example.data.AudiusMusicSearchService
+import com.example.data.OnlineMusicSearchCoordinator
 import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
 import com.example.data.NotificationRecord
@@ -497,11 +497,25 @@ class AppViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultMilestones)
 
-    // Online Music Search via free Audius public REST API (no API key, no offline song list).
-    private val audiusMusicSearch = AudiusMusicSearchService()
+    // Online Music Search via iTunes Search API (primary, country=IN) + Audius API (secondary).
+    private val onlineMusicSearch = OnlineMusicSearchCoordinator()
     private var onlineMusicSearchJob: Job? = null
     private val _onlineMusicSearchState = MutableStateFlow<MusicSearchUiState>(MusicSearchUiState.Idle)
     val onlineMusicSearchState: StateFlow<MusicSearchUiState> = _onlineMusicSearchState.asStateFlow()
+
+    fun loadDefaultTrendingMusic(force: Boolean = false) {
+        if (!force && (_onlineMusicSearchState.value is MusicSearchUiState.Success ||
+                _onlineMusicSearchState.value is MusicSearchUiState.Loading)
+        ) {
+            return
+        }
+        searchOnlineMusic(
+            rawQuery = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_QUERY,
+            immediate = true,
+            languageCode = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_CODE,
+            languageName = OnlineMusicSearchCoordinator.DEFAULT_TRENDING_LANG_NAME,
+        )
+    }
 
     fun searchOnlineMusic(
         rawQuery: String,
@@ -531,7 +545,7 @@ class AppViewModel(
                     delay(400L)
                 }
                 _onlineMusicSearchState.value = MusicSearchUiState.Loading(effectiveDisplay)
-                _onlineMusicSearchState.value = audiusMusicSearch.search(
+                _onlineMusicSearchState.value = onlineMusicSearch.search(
                     rawQuery = clean,
                     languageCode = cleanLangCode,
                     languageName = cleanLangName,

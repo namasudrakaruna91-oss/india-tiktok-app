@@ -397,12 +397,14 @@ object SearchEngine {
         }
 
         val safeSongs = musicTracks.filter { track ->
-            val isOnlineAudius = track.id.startsWith("audius_") ||
+            val isOnlineTrack = track.id.startsWith("itunes_") ||
+                track.id.startsWith("audius_") ||
+                track.languageName.contains("iTunes", ignoreCase = true) ||
                 track.languageName.contains("Audius", ignoreCase = true)
             track.active &&
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(track.title) &&
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(track.singer) &&
-                (isOnlineAudius || AppSafetyAndLanguageHelper.matchesLanguageFilter(track.languageCode, track.languageName, languageFilter))
+                (isOnlineTrack || AppSafetyAndLanguageHelper.matchesLanguageFilter(track.languageCode, track.languageName, languageFilter))
         }
 
         val matchedSongs = if (clean.isEmpty()) {
@@ -410,9 +412,11 @@ object SearchEngine {
         } else {
             val localMatches = safeSongs
                 .filter { track ->
-                    val isOnlineAudius = track.id.startsWith("audius_") ||
+                    val isOnlineTrack = track.id.startsWith("itunes_") ||
+                        track.id.startsWith("audius_") ||
+                        track.languageName.contains("iTunes", ignoreCase = true) ||
                         track.languageName.contains("Audius", ignoreCase = true)
-                    isOnlineAudius || songMatchesTokens(track, tokens)
+                    isOnlineTrack || songMatchesTokens(track, tokens)
                 }
                 .sortedByDescending { songRelevanceScore(it, clean, tokens) }
             localMatches

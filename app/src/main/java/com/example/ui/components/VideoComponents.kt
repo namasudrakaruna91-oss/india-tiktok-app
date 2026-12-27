@@ -17,6 +17,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -83,6 +84,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -477,24 +479,34 @@ fun VerticalVideoPlayer(
 
     fun releaseActivePlayer() {
         val mp = activeMediaPlayer
-        activeMediaPlayer = null
-        runCatching { mp?.setOnPreparedListener(null) }
-        runCatching { mp?.setOnCompletionListener(null) }
-        runCatching { mp?.setOnErrorListener(null) }
-        runCatching { mp?.setOnInfoListener(null) }
-        runCatching { mp?.setOnVideoSizeChangedListener(null) }
-        runCatching {
-            if (mp != null) {
-                if (mp.isPlaying) mp.stop()
-                mp.reset()
-                mp.release()
-            }
-        }
         val surf = activeSurface
+        activeMediaPlayer = null
         activeSurface = null
-        runCatching { surf?.release() }
         isPrepared = false
         hasFirstFrame = false
+        if (mp != null) {
+            runCatching { mp.setOnPreparedListener(null) }
+            runCatching { mp.setOnCompletionListener(null) }
+            runCatching { mp.setOnErrorListener(null) }
+            runCatching { mp.setOnInfoListener(null) }
+            runCatching { mp.setOnVideoSizeChangedListener(null) }
+        }
+        if (mp != null || surf != null) {
+            // Release off the main thread so streaming HTTP MediaPlayer teardown never blocks swipe gestures.
+            Thread {
+                runCatching {
+                    if (mp != null) {
+                        if (mp.isPlaying) mp.stop()
+                        mp.reset()
+                        mp.release()
+                    }
+                }
+                runCatching { surf?.release() }
+            }.apply {
+                isDaemon = true
+                name = "kabrazo-mp-release"
+            }.start()
+        }
     }
 
     DisposableEffect(attachedMusicPlayer) {
@@ -572,6 +584,12 @@ fun VerticalVideoPlayer(
             playbackProgress = 0f
             autoScrollFiredForPlay = false
         } else {
+            autoScrollFiredForPlay = false
+        }
+    }
+
+    LaunchedEffect(autoScrollEnabled) {
+        if (autoScrollEnabled) {
             autoScrollFiredForPlay = false
         }
     }
@@ -692,7 +710,7 @@ fun VerticalVideoPlayer(
                     break
                 }
             }
-            delay(200L)
+            delay(150L)
         }
     }
 
@@ -739,9 +757,14 @@ fun VerticalVideoPlayer(
         modifier = modifier
             .fillMaxSize()
             .background(NoirBackground)
-            .clickable {
-                paused = !paused
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            .testTag("video_page_${video.id}")
+            .pointerInput(video.id) {
+                detectTapGestures(
+                    onTap = {
+                        paused = !paused
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                )
             },
     ) {
         // Render uploaded photo/thumbnail via Coil; fall back to Cinema Noir poster

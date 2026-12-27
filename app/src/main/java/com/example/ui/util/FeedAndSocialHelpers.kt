@@ -182,6 +182,24 @@ object FeedAndSocialHelpers {
         return if (next in 0 until totalCount) next else null
     }
 
+    /**
+     * Builds the vertical pager playlist for WatchVideoScreen so opening a video from Profile,
+     * Explore, Search, or a share link still lets the user swipe up/down and auto-scroll through
+     * the rest of the feed. Prepends [selectedVideo] if it is not already in [feedVideos].
+     */
+    fun buildWatchFeed(
+        selectedVideo: VideoRecord,
+        feedVideos: List<VideoRecord>,
+    ): List<VideoRecord> {
+        val uniqueFeed = deduplicateVideos(feedVideos)
+        if (selectedVideo.id.isBlank()) return uniqueFeed
+        return if (uniqueFeed.any { it.id == selectedVideo.id }) {
+            uniqueFeed
+        } else {
+            listOf(selectedVideo) + uniqueFeed
+        }
+    }
+
     fun computePlaybackProgress(positionMs: Long, durationMs: Long): Float {
         if (durationMs <= 0L) return 0f
         return (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -345,6 +363,6 @@ object FeedAndSocialHelpers {
     ): Boolean {
         if (!autoScrollEnabled || !canAutoAdvance || !isActive || !isPrepared || alreadyFired) return false
         if (durationMs < 500L) return false
-        return positionMs >= (durationMs - 250L)
+        return positionMs >= (durationMs - 350L)
     }
 }

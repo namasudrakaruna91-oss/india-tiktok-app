@@ -203,18 +203,36 @@ fun VerticalFeedScreen(
         return
     }
 
+    val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
+    val currentSafeVideos by rememberUpdatedState(safeVideos)
+    val currentHasMorePages by rememberUpdatedState(hasMorePages)
+
     val startIdx = remember(initialVideoId) {
         safeVideos.indexOfFirst { it.id == initialVideoId }.coerceAtLeast(0)
     }
-    val pagerState = rememberPagerState(initialPage = startIdx, pageCount = { safeVideos.size })
+    val pagerState = rememberPagerState(
+        initialPage = startIdx,
+        pageCount = { currentSafeVideos.size },
+    )
+    var hasScrolledToInitial by remember(initialVideoId) { mutableStateOf(false) }
 
-    // If a deep-linked video arrives asynchronously after initial composition, jump straight to it
-    LaunchedEffect(initialVideoId, safeVideos) {
-        if (initialVideoId.isNotBlank()) {
+    // Jump once to a deep-linked/selected video without snapping back on live count/like/comment updates
+    LaunchedEffect(initialVideoId, safeVideos.size) {
+        if (initialVideoId.isNotBlank() && !hasScrolledToInitial) {
             val targetIdx = safeVideos.indexOfFirst { it.id == initialVideoId }
-            if (targetIdx >= 0 && targetIdx != pagerState.currentPage) {
-                pagerState.scrollToPage(targetIdx)
+            if (targetIdx >= 0) {
+                hasScrolledToInitial = true
+                if (targetIdx != pagerState.currentPage) {
+                    pagerState.scrollToPage(targetIdx)
+                }
             }
+        }
+    }
+
+    // Keep currentPage valid if videos are removed while viewing
+    LaunchedEffect(safeVideos.size) {
+        if (safeVideos.isNotEmpty() && pagerState.currentPage >= safeVideos.size) {
+            pagerState.scrollToPage(safeVideos.lastIndex)
         }
     }
 
@@ -224,10 +242,6 @@ fun VerticalFeedScreen(
             onLoadMore()
         }
     }
-
-    val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
-    val currentSafeVideos by rememberUpdatedState(safeVideos)
-    val currentHasMorePages by rememberUpdatedState(hasMorePages)
 
     var commentVideo by remember { mutableStateOf<VideoRecord?>(null) }
     var shareVideo by remember { mutableStateOf<VideoRecord?>(null) }
@@ -247,12 +261,17 @@ fun VerticalFeedScreen(
         val playerMaxWidth = if (isFullScreen || maxWidth < 600.dp) maxWidth else 1056.dp
         VerticalPager(
             state = pagerState,
+            userScrollEnabled = true,
+            key = { index ->
+                currentSafeVideos.getOrNull(index)?.id?.takeIf { it.isNotBlank() } ?: "page_$index"
+            },
             modifier = Modifier
                 .widthIn(max = playerMaxWidth)
                 .fillMaxSize()
-                .background(NoirBackground),
+                .background(NoirBackground)
+                .testTag("vertical_feed_pager"),
         ) { page ->
-            val video = safeVideos[page]
+            val video = safeVideos.getOrNull(page) ?: return@VerticalPager
             val isActive = pagerState.currentPage == page
             VerticalVideoPlayer(
                 video = video,
@@ -287,10 +306,11 @@ fun VerticalFeedScreen(
                         currentIndex = page,
                         totalCount = liveVideos.size,
                     )
-                    if (nextPage != null && pagerState.currentPage == page) {
+                    if (nextPage != null && nextPage < pagerState.pageCount && pagerState.currentPage == page) {
                         scope.launch {
                             if (nextPage >= liveVideos.size - 2 && liveHasMore) onLoadMore()
                             runCatching { pagerState.animateScrollToPage(nextPage) }
+                                .onFailure { runCatching { pagerState.scrollToPage(nextPage) } }
                         }
                     } else if (liveHasMore && currentAutoScrollEnabled) {
                         onLoadMore()
@@ -1080,7 +1100,7 @@ fun SearchScreen(
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open Online Music Search (Audius)", color = NoirTextPrimary)
+                    Text("Open Online Music Search (iTunes & Audius)", color = NoirTextPrimary)
                 }
             }
         }
@@ -1208,7 +1228,7 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Text("Searching Audius online for \"$loadingQuery\"…", color = NoirTextSecondary)
+                        Text("Searching iTunes & Audius online for \"$loadingQuery\"…", color = NoirTextSecondary)
                     }
                 }
             }
@@ -1772,6 +1792,10 @@ fun WatchVideoScreen(
         return
     }
 
+    val watchFeed = remember(video, videos) {
+        FeedAndSocialHelpers.buildWatchFeed(selectedVideo = video, feedVideos = videos)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1779,7 +1803,7 @@ fun WatchVideoScreen(
     ) {
         VerticalFeedScreen(
             vm = vm,
-            videos = listOf(video),
+            videos = watchFeed,
             onNavigate = onNavigate,
             initialVideoId = video.id,
         )

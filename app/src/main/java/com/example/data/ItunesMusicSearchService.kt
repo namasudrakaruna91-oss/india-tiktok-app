@@ -43,70 +43,138 @@ class ItunesMusicSearchService(
     companion object {
         const val BASE_URL = "https://itunes.apple.com/search"
         const val DEFAULT_LIMIT = 25
+        const val DEFAULT_COUNTRY = "IN"
         const val CONNECT_TIMEOUT_MS = 10_000
         const val READ_TIMEOUT_MS = 10_000
 
-        fun buildSearchUrl(query: String, limit: Int = DEFAULT_LIMIT): String {
+        private val artworkSizeRegex = Regex("""/(\d+)x(\d+)(bb)?(\.[a-zA-Z0-9]+)(\?.*)?$""")
+
+        fun buildSearchUrl(
+            query: String,
+            limit: Int = DEFAULT_LIMIT,
+            country: String = DEFAULT_COUNTRY,
+        ): String {
             val encoded = URLEncoder.encode(query.trim(), Charsets.UTF_8.name())
-            return "$BASE_URL?term=$encoded&media=music&entity=song&limit=$limit"
+            val safeCountry = country.trim().ifBlank { DEFAULT_COUNTRY }.uppercase()
+            return "$BASE_URL?term=$encoded&media=music&entity=song&limit=$limit&country=$safeCountry"
+        }
+
+        fun upgradeArtworkUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val httpsUrl = if (trimmed.startsWith("http://", ignoreCase = true)) {
+                "https://" + trimmed.substring(7)
+            } else {
+                trimmed
+            }
+            if (!httpsUrl.startsWith("https://", ignoreCase = true)) return ""
+            return when {
+                artworkSizeRegex.containsMatchIn(httpsUrl) ->
+                    httpsUrl.replace(artworkSizeRegex) { m ->
+                        val suffix = m.groupValues[3]
+                        val ext = m.groupValues[4]
+                        val query = m.groupValues[5]
+                        "/600x600$suffix$ext$query"
+                    }
+                httpsUrl.contains("100x100") -> httpsUrl.replace("100x100", "600x600")
+                else -> httpsUrl
+            }
+        }
+
+        private fun optCleanString(obj: JSONObject?, key: String): String {
+            if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+            return obj.optString(key, "").trim()
         }
 
         suspend fun defaultFetch(urlString: String): ItunesHttpResponse = withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                val url = URL(urlString)
-                connection = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "KABRAZO-Android/15")
+            var currentUrl = urlString.trim()
+            if (currentUrl.isEmpty()) return@withContext ItunesHttpResponse(statusCode = 400, body = "")
+            var redirects = 0
+            while (redirects < 4) {
+                var connection: HttpURLConnection? = null
+                try {
+                    val conn = URL(currentUrl).openConnection() as? HttpURLConnection
+                        ?: return@withContext ItunesHttpResponse(statusCode = 502, body = "")
+                    connection = conn.apply {
+                        requestMethod = "GET"
+                        instanceFollowRedirects = true
+                        connectTimeout = CONNECT_TIMEOUT_MS
+                        readTimeout = READ_TIMEOUT_MS
+                        setRequestProperty("Accept", "application/json")
+                        setRequestProperty("User-Agent", "KABRAZO-Android")
+                    }
+                    val code = connection.responseCode
+                    if (code in listOf(301, 302, 303, 307, 308)) {
+                        val location = connection.getHeaderField("Location").orEmpty().trim()
+                        if (location.startsWith("https://", ignoreCase = true)) {
+                            currentUrl = location
+                            redirects++
+                            continue
+                        }
+                    }
+                    val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                    val body = if (stream != null) {
+                        BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                    } else {
+                        ""
+                    }
+                    return@withContext ItunesHttpResponse(statusCode = code, body = body)
+                } finally {
+                    runCatching { connection?.disconnect() }
                 }
-                val code = connection.responseCode
-                val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                val body = if (stream != null) {
-                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-                } else {
-                    ""
-                }
-                ItunesHttpResponse(statusCode = code, body = body)
-            } finally {
-                connection?.disconnect()
             }
+            ItunesHttpResponse(statusCode = 502, body = "")
         }
 
         /**
          * Parses an iTunes Search API JSON payload into [MusicTrackRecord] items containing
-         * title, artist, cover image URL, and previewUrl. Never fabricates songs.
+         * title, artist, 600x600 cover artwork URL, 30s previewUrl, and duration. Never fabricates songs.
          */
-        fun parseResultsJson(jsonBody: String): List<MusicTrackRecord> {
+        fun parseResultsJson(
+            jsonBody: String,
+            languageCode: String = "",
+            languageName: String = "",
+        ): List<MusicTrackRecord> {
             val root = JSONObject(jsonBody)
             val results = root.optJSONArray("results") ?: return emptyList()
             val tracks = ArrayList<MusicTrackRecord>(results.length())
+            val seenIds = HashSet<String>(results.length())
+            val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+            val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+            val displayLang = if (cleanLangName.isNotEmpty()) "$cleanLangName · iTunes" else "iTunes Online"
+
             for (i in 0 until results.length()) {
                 val item = results.optJSONObject(i) ?: continue
-                val trackName = item.optString("trackName").trim()
-                val artistName = item.optString("artistName").trim()
-                val previewUrl = item.optString("previewUrl").trim()
+                val trackName = optCleanString(item, "trackName")
+                val artistName = optCleanString(item, "artistName")
+                val rawPreviewUrl = optCleanString(item, "previewUrl")
+                val previewUrl = if (rawPreviewUrl.startsWith("http://", ignoreCase = true)) {
+                    "https://" + rawPreviewUrl.substring(7)
+                } else {
+                    rawPreviewUrl
+                }
                 if (trackName.isEmpty() || artistName.isEmpty()) continue
-                // Only keep songs with a valid HTTPS/HTTP streamable preview URL or displayable metadata.
-                val rawTrackId = item.optLong("trackId", 0L)
+                if (!previewUrl.startsWith("https://", ignoreCase = true)) continue
+
+                val rawTrackId = if (!item.isNull("trackId")) item.optLong("trackId", 0L) else 0L
                 val trackId = if (rawTrackId > 0L) "itunes_$rawTrackId" else "itunes_${trackName.hashCode()}_${artistName.hashCode()}"
-                val artworkUrl = item.optString("artworkUrl100").trim()
-                val durationMs = item.optLong("trackTimeMillis", 0L).coerceAtLeast(0L)
-                val genre = item.optString("primaryGenreName").trim().ifBlank { "Music" }
+                if (!seenIds.add(trackId)) continue
+
+                val artworkUrl = upgradeArtworkUrl(optCleanString(item, "artworkUrl100"))
+                val durationMs = if (!item.isNull("trackTimeMillis")) item.optLong("trackTimeMillis", 0L).coerceAtLeast(0L) else 0L
+                val genre = optCleanString(item, "primaryGenreName").ifBlank { "Music" }
                 tracks.add(
                     MusicTrackRecord(
                         id = trackId,
                         title = trackName.take(120),
                         singer = artistName.take(100),
-                        languageCode = "",
-                        languageName = "iTunes Online",
+                        languageCode = cleanLangCode,
+                        languageName = displayLang,
                         category = genre.take(40),
                         durationSec = if (durationMs > 0L) (durationMs / 1000L).coerceAtLeast(1L) else 30L,
                         audioUrl = previewUrl,
                         coverUrl = artworkUrl,
-                        licenseNote = if (previewUrl.isNotBlank()) "Online 30s preview · iTunes" else "No preview audio",
+                        licenseNote = "Online 30s preview · iTunes",
                         copyrightConfirmed = true,
                         storageSynced = false,
                         active = true,
@@ -117,25 +185,33 @@ class ItunesMusicSearchService(
         }
     }
 
-    suspend fun search(rawQuery: String): MusicSearchUiState {
+    suspend fun search(
+        rawQuery: String,
+        languageCode: String = "",
+        languageName: String = "",
+    ): MusicSearchUiState {
         val cleanQuery = rawQuery.trim()
         if (cleanQuery.isEmpty()) return MusicSearchUiState.Idle
-        val url = buildSearchUrl(cleanQuery, DEFAULT_LIMIT)
+        val url = buildSearchUrl(cleanQuery, DEFAULT_LIMIT, DEFAULT_COUNTRY)
         return try {
             val response = fetcher(url)
             if (response.statusCode !in 200..299) {
                 return MusicSearchUiState.Error(
                     query = cleanQuery,
-                    message = "Music search server returned HTTP ${response.statusCode}. Please try again.",
+                    message = "iTunes music search returned HTTP ${response.statusCode}. Please try again.",
                 )
             }
             if (response.body.isBlank()) {
                 return MusicSearchUiState.Error(
                     query = cleanQuery,
-                    message = "Music search returned an empty response body. Check your connection and retry.",
+                    message = "iTunes returned an empty response. Check your connection and retry.",
                 )
             }
-            val parsed = parseResultsJson(response.body)
+            val parsed = parseResultsJson(
+                jsonBody = response.body,
+                languageCode = languageCode,
+                languageName = languageName,
+            )
             if (parsed.isEmpty()) {
                 MusicSearchUiState.Empty(query = cleanQuery)
             } else {
@@ -151,17 +227,17 @@ class ItunesMusicSearchService(
         } catch (_: SocketTimeoutException) {
             MusicSearchUiState.Error(
                 query = cleanQuery,
-                message = "Music search timed out. Check your internet connection and tap Retry.",
+                message = "iTunes music search timed out. Check your internet connection and tap Retry.",
             )
         } catch (io: IOException) {
             MusicSearchUiState.Error(
                 query = cleanQuery,
-                message = "Network error while searching music: ${io.localizedMessage ?: "connection failed"}.",
+                message = "Network error while searching iTunes: ${io.localizedMessage ?: "connection failed"}.",
             )
         } catch (t: Throwable) {
             MusicSearchUiState.Error(
                 query = cleanQuery,
-                message = "Could not parse music search results: ${t.localizedMessage ?: t::class.java.simpleName}.",
+                message = "Could not parse iTunes results: ${t.localizedMessage ?: t::class.java.simpleName}.",
             )
         }
     }
