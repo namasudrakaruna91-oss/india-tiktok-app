@@ -135,6 +135,11 @@ class IndiaTikTokRepository(
         db.collection("Profiles").snapshots()
             .map { snap -> snap.toObjects(ProfileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
 
+    suspend fun fetchProfiles(): Result<List<ProfileRecord>> = runCatching {
+        val snap = db.collection("Profiles").get().await()
+        snap.toObjects(ProfileRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    }
+
     fun observeHashtags(): Flow<List<HashtagRecord>> =
         db.collection("Hashtags").snapshots()
             .map { snap -> snap.toObjects(HashtagRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }

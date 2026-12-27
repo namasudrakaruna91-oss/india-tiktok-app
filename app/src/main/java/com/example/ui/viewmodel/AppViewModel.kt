@@ -22,7 +22,7 @@ import com.example.data.IndiaTikTokRepository
 import com.example.data.LanguageRecord
 import com.example.data.MonetizationApplicationRecord
 import com.example.data.MonetizationMilestoneRecord
-import com.example.data.ItunesMusicSearchService
+import com.example.data.AudiusMusicSearchService
 import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
 import com.example.data.NotificationRecord
@@ -283,13 +283,50 @@ class AppViewModel(
             .unwrapFirestoreUiState("Failed to load moderation queue")
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val profiles: StateFlow<List<ProfileRecord>> =
+    private val _fetchedProfiles = MutableStateFlow<List<ProfileRecord>>(emptyList())
+    private val _profilesFetchError = MutableStateFlow<String?>(null)
+    private val _profilesRefreshing = MutableStateFlow(false)
+
+    private val profilesRemoteState: StateFlow<UiState<List<ProfileRecord>>> =
         repository.observeProfiles()
             .unwrapFirestoreUiState("Failed to load creators")
-            .combine(MutableStateFlow(Unit)) { st, _ ->
-                (st as? UiState.Success)?.data.orEmpty()
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val profiles: StateFlow<List<ProfileRecord>> =
+        combine(profilesRemoteState, _fetchedProfiles) { remoteState, fetched ->
+            val remote = (remoteState as? UiState.Success)?.data.orEmpty()
+            (remote + fetched)
+                .filter { it.userId.isNotBlank() || it.id.isNotBlank() || it.username.isNotBlank() }
+                .distinctBy { p ->
+                    p.userId.ifBlank { p.id }.ifBlank { p.username.lowercase() }
+                }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val profilesLoading: StateFlow<Boolean> =
+        combine(profilesRemoteState, _profilesRefreshing, profiles) { remoteState, refreshing, merged ->
+            (remoteState is UiState.Loading || refreshing) && merged.isEmpty()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+
+    val profilesError: StateFlow<String?> =
+        combine(profilesRemoteState, _profilesFetchError, profiles) { remoteState, fetchErr, merged ->
+            if (merged.isNotEmpty()) null
+            else (remoteState as? UiState.Error)?.message ?: fetchErr
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
+
+    fun refreshCreators() {
+        viewModelScope.launch {
+            _profilesRefreshing.value = true
+            _profilesFetchError.value = null
+            repository.fetchProfiles()
+                .onSuccess { list ->
+                    _fetchedProfiles.value = list
+                }
+                .onFailure { err ->
+                    _profilesFetchError.value = err.localizedMessage ?: "Failed to load creators from Firestore."
+                }
+            _profilesRefreshing.value = false
+        }
+    }
 
     val hashtags: StateFlow<List<HashtagRecord>> =
         repository.observeHashtags()
@@ -436,22 +473,30 @@ class AppViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SeedCatalog.defaultMilestones)
 
-    // Online Music Search via free iTunes Search API (no built-in offline song list).
-    private val itunesMusicSearch = ItunesMusicSearchService()
+    // Online Music Search via free Audius public REST API (no API key, no offline song list).
+    private val audiusMusicSearch = AudiusMusicSearchService()
     private var onlineMusicSearchJob: Job? = null
     private val _onlineMusicSearchState = MutableStateFlow<MusicSearchUiState>(MusicSearchUiState.Idle)
     val onlineMusicSearchState: StateFlow<MusicSearchUiState> = _onlineMusicSearchState.asStateFlow()
 
-    fun searchOnlineMusic(rawQuery: String, immediate: Boolean = false) {
+    fun searchOnlineMusic(
+        rawQuery: String,
+        immediate: Boolean = false,
+        languageCode: String = "",
+        languageName: String = "",
+    ) {
         val clean = rawQuery.trim()
+        val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+        val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+        val effectiveDisplay = clean.ifBlank { cleanLangName }
         onlineMusicSearchJob?.cancel()
-        if (clean.isEmpty()) {
+        if (effectiveDisplay.isEmpty()) {
             _onlineMusicSearchState.value = MusicSearchUiState.Idle
             return
         }
-        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(clean)) {
+        if (AppSafetyAndLanguageHelper.isExplicitSexualQuery(effectiveDisplay)) {
             _onlineMusicSearchState.value = MusicSearchUiState.Error(
-                query = clean,
+                query = effectiveDisplay,
                 message = AppSafetyAndLanguageHelper.SAFETY_BLOCK_MESSAGE,
             )
             return
@@ -460,8 +505,12 @@ class AppViewModel(
             if (!immediate) {
                 delay(400L)
             }
-            _onlineMusicSearchState.value = MusicSearchUiState.Loading(clean)
-            _onlineMusicSearchState.value = itunesMusicSearch.search(clean)
+            _onlineMusicSearchState.value = MusicSearchUiState.Loading(effectiveDisplay)
+            _onlineMusicSearchState.value = audiusMusicSearch.search(
+                rawQuery = clean,
+                languageCode = cleanLangCode,
+                languageName = cleanLangName,
+            )
         }
     }
 

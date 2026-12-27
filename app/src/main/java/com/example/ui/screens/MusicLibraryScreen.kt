@@ -179,7 +179,7 @@ fun MusicLibraryScreen(
             }
             IndiaTikTokLogoHeader(
                 title = if (pickerMode) "Search Online Song" else "Online Music Search",
-                subtitle = "Live previews via iTunes Search API · Tap any song to preview",
+                subtitle = "Live previews via Audius API · Tap any song to preview",
                 logoSize = IndiaTikTokLogoSize.SMALL,
                 modifier = Modifier.weight(1f),
             )
@@ -215,6 +215,11 @@ fun MusicLibraryScreen(
                     query = next
                     player.stop()
                     vm.searchOnlineMusic(next)
+                },
+                onQuickLanguage = { langCode, langName ->
+                    query = "$langName song"
+                    player.stop()
+                    vm.searchOnlineMusic("", immediate = true, languageCode = langCode, languageName = langName)
                 },
                 onRetry = {
                     player.stop()
@@ -298,7 +303,7 @@ fun MusicPickerSheet(
                     Column {
                         Text("Pick Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
                         Text(
-                            "Search iTunes live, preview audio & attach to your upload",
+                            "Search Audius live, preview audio & attach to your upload",
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
                         )
@@ -315,6 +320,11 @@ fun MusicPickerSheet(
                     query = next
                     player.stop()
                     vm.searchOnlineMusic(next)
+                },
+                onQuickLanguage = { langCode, langName ->
+                    query = "$langName song"
+                    player.stop()
+                    vm.searchOnlineMusic("", immediate = true, languageCode = langCode, languageName = langName)
                 },
                 onRetry = {
                     player.stop()
@@ -347,6 +357,7 @@ private fun OnlineMusicSearchContent(
     searchState: MusicSearchUiState,
     query: String,
     onQueryChange: (String) -> Unit,
+    onQuickLanguage: (String, String) -> Unit,
     onRetry: () -> Unit,
     onClear: () -> Unit,
     playback: MusicPlaybackState,
@@ -367,7 +378,7 @@ private fun OnlineMusicSearchContent(
             NoirInputField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholderText = "Search any song or artist online (e.g. Zubeen Garg, Assamese song)",
+                placeholderText = "Search any song or artist online (e.g. Hindi, Assamese, Bengali)",
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search music online", tint = NoirTextSecondary) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
@@ -384,17 +395,30 @@ private fun OnlineMusicSearchContent(
             )
         }
 
-        // Quick online search suggestions (trigger real iTunes Search API requests, never offline list)
+        // Quick language category chips (trigger real Audius API online search, never offline list)
         item {
-            val quickQueries = listOf("Zubeen Garg", "Assamese song", "Hindi songs", "English songs")
+            val quickLanguages = listOf(
+                "hi" to "Hindi",
+                "as" to "Assamese",
+                "bn" to "Bengali",
+                "bho" to "Bhojpuri",
+                "pa" to "Punjabi",
+                "ta" to "Tamil",
+                "te" to "Telugu",
+                "mr" to "Marathi",
+                "en-IN" to "English",
+                "gu" to "Gujarati",
+                "ml" to "Malayalam",
+                "kn" to "Kannada",
+            )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(quickQueries, key = { it }) { sample ->
+                items(quickLanguages, key = { it.first }) { (code, name) ->
                     MusicFilterChip(
-                        label = sample,
-                        selected = query.equals(sample, ignoreCase = true),
-                        testTag = "music_quick_${sample.lowercase().replace(' ', '_')}",
+                        label = name,
+                        selected = query.equals("$name song", ignoreCase = true) || query.equals(name, ignoreCase = true),
+                        testTag = "music_quick_${name.lowercase()}",
                     ) {
-                        onQueryChange(sample)
+                        onQuickLanguage(code, name)
                     }
                 }
             }
@@ -431,7 +455,7 @@ private fun OnlineMusicSearchContent(
                             Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(34.dp))
                             Text("Search Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
                             Text(
-                                "Type any song title, singer, or language to search online via the iTunes Search API. No offline song list is used.",
+                                "Type any song title, singer, or tap a language chip to search online via the free Audius API. No offline song list is used.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextSecondary,
                             )
@@ -459,7 +483,7 @@ private fun OnlineMusicSearchContent(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "Searching iTunes online for \"${searchState.query}\"…",
+                                "Searching Audius online for \"${searchState.query}\"…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextSecondary,
                             )
@@ -528,7 +552,7 @@ private fun OnlineMusicSearchContent(
                                 color = NoirTextPrimary,
                             )
                             Text(
-                                text = "No matching songs were returned by iTunes for \"${searchState.query}\". Try another song name or artist.",
+                                text = "No matching songs were returned by Audius for \"${searchState.query}\". Try another song name, artist, or language.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextSecondary,
                             )

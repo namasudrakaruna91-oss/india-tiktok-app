@@ -20,6 +20,7 @@ data class CreatorSearchHit(
     val username: String,
     val displayName: String,
     val bio: String = "",
+    val avatarUrl: String = "",
     val verified: Boolean = false,
     val videosCount: Int = 0,
 )
@@ -78,8 +79,8 @@ data class SearchResults(
 object SearchEngine {
 
     const val SONG_SCHEMA_NOTICE =
-        "Music search checks authorized songs in MusicTracks (title, singer, language, category) " +
-            "plus existing video song tags, captions, and hashtags. No fake songs are invented."
+        "Online song search uses the free Audius API (no offline songs, no fake songs). " +
+            "Tap a language chip or type a song name or artist to search and preview live."
 
     fun normalizeQuery(raw: String): String =
         AppSafetyAndLanguageHelper.foldText(raw)
@@ -109,21 +110,24 @@ object SearchEngine {
         val byKey = linkedMapOf<String, CreatorSearchHit>()
 
         profiles.forEach { p ->
-            val key = p.username.lowercase().ifBlank { p.userId.lowercase() }
+            val resolvedUserId = p.userId.ifBlank { p.id }
+            val resolvedUsername = p.username.trim()
+            val key = resolvedUsername.lowercase().ifBlank { resolvedUserId.lowercase() }
             if (key.isNotBlank() &&
-                !AppSafetyAndLanguageHelper.isExplicitSexualText(p.username) &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(resolvedUsername) &&
                 !AppSafetyAndLanguageHelper.isExplicitSexualText(p.displayName)
             ) {
                 val count = maxOf(
-                    countsByUsername[p.username.lowercase()] ?: 0,
-                    countsByUserId[p.userId] ?: 0,
+                    countsByUsername[resolvedUsername.lowercase()] ?: 0,
+                    countsByUserId[resolvedUserId] ?: 0,
                     p.videosCount.toInt(),
                 )
                 byKey[key] = CreatorSearchHit(
-                    userId = p.userId,
-                    username = p.username,
-                    displayName = p.displayName.ifBlank { p.username },
+                    userId = resolvedUserId,
+                    username = resolvedUsername,
+                    displayName = p.displayName.ifBlank { resolvedUsername.ifBlank { "Creator" } },
                     bio = p.bio,
+                    avatarUrl = p.avatarUrl.trim(),
                     verified = p.verified,
                     videosCount = count,
                 )
@@ -131,16 +135,18 @@ object SearchEngine {
         }
 
         videos.forEach { v ->
-            val key = v.creatorUsername.lowercase().ifBlank { v.userId.lowercase() }
+            val cleanUser = v.creatorUsername.trim()
+            val key = cleanUser.lowercase().ifBlank { v.userId.lowercase() }
             if (key.isNotBlank() && key !in byKey) {
                 byKey[key] = CreatorSearchHit(
                     userId = v.userId,
-                    username = v.creatorUsername,
-                    displayName = v.creatorDisplayName.ifBlank { v.creatorUsername },
+                    username = cleanUser,
+                    displayName = v.creatorDisplayName.ifBlank { cleanUser },
                     bio = "",
+                    avatarUrl = "",
                     verified = false,
                     videosCount = maxOf(
-                        countsByUsername[v.creatorUsername.lowercase()] ?: 0,
+                        countsByUsername[cleanUser.lowercase()] ?: 0,
                         countsByUserId[v.userId] ?: 0,
                         1,
                     ),
@@ -390,19 +396,26 @@ object SearchEngine {
             (matchedVideos + matchedCreatorVideos).distinctBy { it.id }
         }
 
-        val safeSongs = musicTracks.filter {
-            it.active &&
-                !AppSafetyAndLanguageHelper.isExplicitSexualText(it.title) &&
-                !AppSafetyAndLanguageHelper.isExplicitSexualText(it.singer) &&
-                AppSafetyAndLanguageHelper.matchesLanguageFilter(it.languageCode, it.languageName, languageFilter)
+        val safeSongs = musicTracks.filter { track ->
+            val isOnlineAudius = track.id.startsWith("audius_") ||
+                track.languageName.contains("Audius", ignoreCase = true)
+            track.active &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(track.title) &&
+                !AppSafetyAndLanguageHelper.isExplicitSexualText(track.singer) &&
+                (isOnlineAudius || AppSafetyAndLanguageHelper.matchesLanguageFilter(track.languageCode, track.languageName, languageFilter))
         }
 
         val matchedSongs = if (clean.isEmpty()) {
             safeSongs
         } else {
-            safeSongs
-                .filter { songMatchesTokens(it, tokens) }
+            val localMatches = safeSongs
+                .filter { track ->
+                    val isOnlineAudius = track.id.startsWith("audius_") ||
+                        track.languageName.contains("Audius", ignoreCase = true)
+                    isOnlineAudius || songMatchesTokens(track, tokens)
+                }
                 .sortedByDescending { songRelevanceScore(it, clean, tokens) }
+            localMatches
         }
 
         return when (filter) {

@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Category
@@ -38,7 +39,9 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Send
@@ -72,19 +75,28 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.CommentRecord
+import com.example.data.FirebaseStorageHelper
+import com.example.data.MusicSearchUiState
 import com.example.ui.util.AppSafetyAndLanguageHelper
 import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MediaDownloader
+import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.util.SearchEngine
 import com.example.ui.util.SearchFilter
 import com.example.ui.util.SearchSuggestionKind
 import com.example.ui.util.SoundEffectsManager
+import com.example.ui.util.formatDurationSeconds
 import com.example.data.SeedCatalog
 import com.example.data.UiState
 import com.example.data.VideoRecord
@@ -98,6 +110,7 @@ import com.example.ui.components.VerticalVideoPlayer
 import com.example.ui.components.VideoGridCard
 import com.example.ui.components.VideoSharePanel
 import com.example.ui.components.formatCount
+import com.example.ui.components.resolvePosterDrawable
 import com.example.ui.navigation.AppRoute
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.NoirBackground
@@ -108,7 +121,6 @@ import com.example.ui.theme.NoirTextMuted
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.NoirTextSecondary
-import com.example.ui.util.MusicPreviewPlayer
 import com.example.ui.viewmodel.AppViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -710,18 +722,36 @@ fun SearchScreen(
 ) {
     val videos by vm.feedVideos.collectAsState()
     val profiles by vm.profiles.collectAsState()
+    val profilesLoading by vm.profilesLoading.collectAsState()
+    val profilesError by vm.profilesError.collectAsState()
     val hashtagDocs by vm.hashtags.collectAsState()
     val history by vm.searchHistory.collectAsState()
-    val musicTracks by vm.musicTracks.collectAsState()
     val onlineMusicState by vm.onlineMusicSearchState.collectAsState()
-    val musicLoadError by vm.musicLoadError.collectAsState()
     val flaggedAdultIds by vm.flaggedAdultVideoIds.collectAsState()
+
+    val context = LocalContext.current
+    val previewScope = rememberCoroutineScope()
+    val previewPlayer = remember(context) { MusicPreviewPlayer(context, previewScope) }
+    val previewPlayback by previewPlayer.state.collectAsState()
+
+    DisposableEffect(previewPlayer) {
+        onDispose { previewPlayer.release() }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.refreshCreators()
+    }
 
     var query by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(SearchFilter.ALL) }
     var activeLang by remember { mutableStateOf("All") }
 
-    val activeOnlineSongs = (onlineMusicState as? com.example.data.MusicSearchUiState.Success)?.tracks.orEmpty()
+    val activeLangName = remember(activeLang) {
+        if (activeLang == "All" || activeLang.isBlank()) ""
+        else SeedCatalog.defaultLanguages.firstOrNull { it.code.equals(activeLang, ignoreCase = true) }?.name.orEmpty()
+    }
+
+    val activeOnlineSongs = (onlineMusicState as? MusicSearchUiState.Success)?.tracks.orEmpty()
 
     val searchVideos = remember(videos) {
         val coveredLangs = videos.map { it.languageCode.lowercase() }.toSet()
@@ -758,8 +788,16 @@ fun SearchScreen(
         query = ""
         activeFilter = SearchFilter.ALL
         activeLang = "All"
+        previewPlayer.stop()
         vm.clearOnlineMusicSearch()
     }
+
+    val isSearchingMusicOnline = onlineMusicState is MusicSearchUiState.Loading
+    val onlineMusicError = onlineMusicState as? MusicSearchUiState.Error
+    val waitingOnMusic = (activeFilter == SearchFilter.MUSIC || activeFilter == SearchFilter.ALL) && isSearchingMusicOnline
+    val waitingOnCreators = (activeFilter == SearchFilter.CREATORS) && profilesLoading && results.creators.isEmpty()
+    val musicErrorBlocksEmpty = (activeFilter == SearchFilter.MUSIC || (activeFilter == SearchFilter.ALL && results.isEmpty)) && onlineMusicError != null
+    val creatorErrorBlocksEmpty = (activeFilter == SearchFilter.CREATORS && results.creators.isEmpty() && !profilesError.isNullOrBlank())
 
     LazyColumn(
         modifier = Modifier
@@ -788,7 +826,12 @@ fun SearchScreen(
                     value = query,
                     onValueChange = { next ->
                         query = next
-                        vm.searchOnlineMusic(next)
+                        previewPlayer.stop()
+                        vm.searchOnlineMusic(
+                            rawQuery = next,
+                            languageCode = if (activeLang == "All") "" else activeLang,
+                            languageName = activeLangName,
+                        )
                     },
                     placeholderText = "Search creators, @user, songs, videos, #tags",
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search", tint = NoirTextSecondary) },
@@ -807,8 +850,18 @@ fun SearchScreen(
                 )
                 Button(
                     onClick = {
+                        previewPlayer.stop()
+                        vm.refreshCreators()
                         if (query.isNotBlank() && !AppSafetyAndLanguageHelper.isExplicitSexualQuery(query)) {
                             vm.saveSearch(query.trim())
+                        }
+                        if (query.isNotBlank() || activeLang != "All") {
+                            vm.searchOnlineMusic(
+                                rawQuery = query,
+                                immediate = true,
+                                languageCode = if (activeLang == "All") "" else activeLang,
+                                languageName = activeLangName,
+                            )
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
@@ -858,7 +911,15 @@ fun SearchScreen(
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
-                        CategoryPill("All (41)", activeLang == "All") { activeLang = "All" }
+                        CategoryPill("All (41)", activeLang == "All") {
+                            activeLang = "All"
+                            previewPlayer.stop()
+                            if (query.isNotBlank()) {
+                                vm.searchOnlineMusic(query, immediate = true)
+                            } else {
+                                vm.clearOnlineMusicSearch()
+                            }
+                        }
                     }
                     items(SeedCatalog.defaultLanguages, key = { "slang_${it.code}" }) { lang ->
                         val label = if (lang.nativeName.isNotBlank() && lang.nativeName != lang.name) {
@@ -867,7 +928,16 @@ fun SearchScreen(
                             lang.name
                         }
                         Surface(
-                            onClick = { activeLang = lang.code },
+                            onClick = {
+                                activeLang = lang.code
+                                previewPlayer.stop()
+                                vm.searchOnlineMusic(
+                                    rawQuery = query,
+                                    immediate = true,
+                                    languageCode = lang.code,
+                                    languageName = lang.name,
+                                )
+                            },
                             color = if (activeLang == lang.code) CrimsonPrimary else NoirSurfaceElevated,
                             shape = RoundedCornerShape(20.dp),
                             border = BorderStroke(1.dp, if (activeLang == lang.code) CrimsonPrimary else NoirBorder),
@@ -886,23 +956,6 @@ fun SearchScreen(
                             }
                         }
                     }
-                }
-            }
-        }
-        if (!musicLoadError.isNullOrBlank() && (activeFilter == SearchFilter.ALL || activeFilter == SearchFilter.MUSIC)) {
-            item {
-                Surface(
-                    color = WarningAmber.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, WarningAmber),
-                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_error_banner"),
-                ) {
-                    Text(
-                        text = musicLoadError.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = NoirTextPrimary,
-                        modifier = Modifier.padding(12.dp),
-                    )
                 }
             }
         }
@@ -944,13 +997,16 @@ fun SearchScreen(
         } else {
             item {
                 OutlinedButton(
-                    onClick = { onOpenMusicLibrary(query.trim()) },
+                    onClick = {
+                        previewPlayer.stop()
+                        onOpenMusicLibrary(query.trim().ifBlank { activeLangName })
+                    },
                     border = BorderStroke(1.dp, NoirBorder),
                     modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).height(48.dp).testTag("search_music_library_shortcut"),
                 ) {
                     Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Browse Music Library (${musicTracks.size} songs)", color = NoirTextPrimary)
+                    Text("Open Online Music Search (Audius)", color = NoirTextPrimary)
                 }
             }
         }
@@ -978,7 +1034,14 @@ fun SearchScreen(
                             Surface(
                                 onClick = {
                                     query = s.query
+                                    previewPlayer.stop()
                                     vm.saveSearch(s.query)
+                                    vm.searchOnlineMusic(
+                                        rawQuery = s.query,
+                                        immediate = true,
+                                        languageCode = if (activeLang == "All") "" else activeLang,
+                                        languageName = activeLangName,
+                                    )
                                 },
                                 color = NoirSurfaceElevated,
                                 shape = RoundedCornerShape(16.dp),
@@ -1034,8 +1097,8 @@ fun SearchScreen(
                     }
                 }
             }
-        } else if (activeFilter == SearchFilter.MUSIC && onlineMusicState is com.example.data.MusicSearchUiState.Loading) {
-            val loadingMusic = onlineMusicState as com.example.data.MusicSearchUiState.Loading
+        } else if ((activeFilter == SearchFilter.MUSIC || (activeFilter == SearchFilter.ALL && results.isEmpty)) && waitingOnMusic) {
+            val loadingMusic = onlineMusicState as MusicSearchUiState.Loading
             item {
                 Surface(
                     color = NoirSurfaceElevated,
@@ -1049,12 +1112,51 @@ fun SearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                        Text("Searching iTunes online for \"${loadingMusic.query}\"…", color = NoirTextSecondary)
+                        Text("Searching Audius online for \"${loadingMusic.query}\"…", color = NoirTextSecondary)
                     }
                 }
             }
-        } else if (activeFilter == SearchFilter.MUSIC && onlineMusicState is com.example.data.MusicSearchUiState.Error) {
-            val errMusic = onlineMusicState as com.example.data.MusicSearchUiState.Error
+        } else if (waitingOnCreators) {
+            item {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_creators_loading"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text("Loading creators from Firestore…", color = NoirTextSecondary)
+                    }
+                }
+            }
+        } else if (creatorErrorBlocksEmpty) {
+            item {
+                Surface(
+                    color = CrimsonPrimary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, CrimsonPrimary),
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_creators_error"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text("Creator search error", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
+                        Text(profilesError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        OutlinedButton(
+                            onClick = { vm.refreshCreators() },
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.height(48.dp),
+                        ) { Text("Retry", color = CrimsonPrimary) }
+                    }
+                }
+            }
+        } else if (musicErrorBlocksEmpty && onlineMusicError != null) {
             item {
                 Surface(
                     color = CrimsonPrimary.copy(alpha = 0.14f),
@@ -1067,16 +1169,23 @@ fun SearchScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text("Online music search error", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
-                        Text(errMusic.message, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
+                        Text(onlineMusicError.message, style = MaterialTheme.typography.bodySmall, color = NoirTextPrimary)
                         OutlinedButton(
-                            onClick = { vm.searchOnlineMusic(query, immediate = true) },
+                            onClick = {
+                                vm.searchOnlineMusic(
+                                    rawQuery = query,
+                                    immediate = true,
+                                    languageCode = if (activeLang == "All") "" else activeLang,
+                                    languageName = activeLangName,
+                                )
+                            },
                             border = BorderStroke(1.dp, CrimsonPrimary),
                             modifier = Modifier.height(48.dp),
                         ) { Text("Retry", color = CrimsonPrimary) }
                     }
                 }
             }
-        } else if (results.isEmpty && (query.isNotBlank() || activeLang != "All")) {
+        } else if (results.isEmpty && (query.isNotBlank() || activeLang != "All") && !waitingOnMusic && !waitingOnCreators) {
             item {
                 Surface(
                     color = NoirSurfaceElevated,
@@ -1145,6 +1254,59 @@ fun SearchScreen(
                 }
             }
 
+            if (activeFilter == SearchFilter.ALL && isSearchingMusicOnline) {
+                val loadingMusic = onlineMusicState as MusicSearchUiState.Loading
+                item {
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_loading_inline"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(color = CrimsonPrimary, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("Searching Audius online for \"${loadingMusic.query}\"…", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                        }
+                    }
+                }
+            } else if (activeFilter == SearchFilter.ALL && onlineMusicError != null) {
+                item {
+                    Surface(
+                        color = CrimsonPrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, CrimsonPrimary),
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_music_error_inline"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                onlineMusicError.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    vm.searchOnlineMusic(
+                                        rawQuery = query,
+                                        immediate = true,
+                                        languageCode = if (activeLang == "All") "" else activeLang,
+                                        languageName = activeLangName,
+                                    )
+                                },
+                            ) { Text("Retry", color = CrimsonPrimary) }
+                        }
+                    }
+                }
+            }
+
             if (results.songs.isNotEmpty()) {
                 item {
                     Text(
@@ -1155,40 +1317,89 @@ fun SearchScreen(
                     )
                 }
                 items(results.songs, key = { "song_${it.id}" }) { song ->
+                    val isActiveTrack = previewPlayback.activeTrackId == song.id
+                    val isPlayingTrack = isActiveTrack && previewPlayback.isPlaying
+                    val isBufferingTrack = isActiveTrack && previewPlayback.isBuffering
                     Surface(
                         color = NoirSurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, NoirBorder),
+                        border = BorderStroke(1.dp, if (isPlayingTrack) CrimsonPrimary else NoirBorder),
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_song_${song.id}"),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary)
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(song.title, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary, maxLines = 1)
-                                Text(
-                                    "${song.singer} · ${song.languageName.ifBlank { song.languageCode }} · ${song.category}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NoirTextSecondary,
-                                    maxLines = 1,
-                                )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = CrimsonPrimary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    if (song.coverUrl.isNotBlank() && FirebaseStorageHelper.isRemoteHttpsUrl(song.coverUrl)) {
+                                        AsyncImage(
+                                            model = song.coverUrl,
+                                            contentDescription = "${song.title} cover art",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(22.dp))
+                                        }
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(song.title, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        buildString {
+                                            append(song.singer)
+                                            if (song.languageName.isNotBlank()) append(" · ${song.languageName}")
+                                            if (song.durationSec > 0L) append(" · ${formatDurationSeconds(song.durationSec)}")
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NoirTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    onClick = { previewPlayer.togglePlayPause(song.id, song.audioUrl, song.durationSec) },
+                                    color = if (isPlayingTrack) CrimsonPrimary else NoirSurface,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, CrimsonPrimary),
+                                    modifier = Modifier.size(48.dp).testTag("search_song_play_${song.id}"),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isBufferingTrack) {
+                                            CircularProgressIndicator(color = NoirTextPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                        } else {
+                                            Icon(
+                                                imageVector = if (isPlayingTrack) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                                contentDescription = if (isPlayingTrack) "Pause preview" else "Play preview",
+                                                tint = NoirTextPrimary,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Button(
+                                    onClick = {
+                                        previewPlayer.stop()
+                                        vm.selectMusicForUpload(song)
+                                        onNavigate(AppRoute.UPLOAD, "")
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                                    modifier = Modifier.height(48.dp).testTag("search_song_use_${song.id}"),
+                                ) { Text("Use", maxLines = 1) }
                             }
-                            OutlinedButton(
-                                onClick = { onOpenMusicLibrary(song.title) },
-                                border = BorderStroke(1.dp, NoirBorder),
-                                modifier = Modifier.height(48.dp),
-                            ) { Text("Play", color = NoirTextPrimary, maxLines = 1) }
-                            Button(
-                                onClick = {
-                                    vm.selectMusicForUpload(song)
-                                    onNavigate(AppRoute.UPLOAD, "")
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
-                                modifier = Modifier.height(48.dp),
-                            ) { Text("Use", maxLines = 1) }
+                            val err = previewPlayback.error
+                            if (isActiveTrack && !err.isNullOrBlank()) {
+                                Text(err, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
+                            }
                         }
                     }
                 }
@@ -1205,7 +1416,7 @@ fun SearchScreen(
                 }
                 items(results.creators, key = { "creator_${it.username}_${it.userId}" }) { c ->
                     Surface(
-                        onClick = { onNavigate(AppRoute.CREATOR_PROFILE, c.username) },
+                        onClick = { onNavigate(AppRoute.CREATOR_PROFILE, c.username.ifBlank { c.userId }) },
                         color = NoirSurfaceElevated,
                         shape = RoundedCornerShape(12.dp),
                         border = BorderStroke(1.dp, NoirBorder),
@@ -1214,17 +1425,38 @@ fun SearchScreen(
                         Row(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Icon(Icons.Filled.Person, contentDescription = null, tint = CrimsonPrimary)
+                            Surface(
+                                color = CrimsonPrimary,
+                                shape = CircleShape,
+                                modifier = Modifier.size(46.dp),
+                            ) {
+                                if (FirebaseStorageHelper.isRemoteHttpsUrl(c.avatarUrl)) {
+                                    AsyncImage(
+                                        model = c.avatarUrl,
+                                        contentDescription = "${c.displayName} profile photo",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                    )
+                                } else {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = c.displayName.take(1).uppercase().ifBlank { "C" },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = NoirTextPrimary,
+                                        )
+                                    }
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(c.displayName, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary)
+                                    Text(c.displayName, style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (c.verified) Icon(Icons.Filled.Verified, contentDescription = "Verified", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
                                 }
                                 Text("@${c.username} · ${c.videosCount} videos", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
                                 if (c.bio.isNotBlank()) {
-                                    Text(c.bio, style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary, maxLines = 1)
+                                    Text(c.bio, style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -1326,17 +1558,43 @@ fun SearchScreen(
                         modifier = Modifier.fillMaxWidth().widthIn(max = 988.dp).testTag("search_video_${v.id}"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 64.dp, height = 86.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(NoirSurface),
+                            ) {
+                                if (v.thumbnailUrl.isNotBlank() && FirebaseStorageHelper.isRemoteHttpsUrl(v.thumbnailUrl)) {
+                                    AsyncImage(
+                                        model = v.thumbnailUrl,
+                                        contentDescription = v.caption.ifBlank { "Video thumbnail" },
+                                        contentScale = ContentScale.Crop,
+                                        placeholder = painterResource(id = resolvePosterDrawable(v.posterKey)),
+                                        error = painterResource(id = resolvePosterDrawable(v.posterKey)),
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    androidx.compose.foundation.Image(
+                                        painter = painterResource(id = resolvePosterDrawable(v.posterKey)),
+                                        contentDescription = v.caption.ifBlank { "Video thumbnail" },
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
                                     "${v.creatorDisplayName.ifBlank { v.creatorUsername }} (@${v.creatorUsername})",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = CrimsonPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary, maxLines = 2)
+                                Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     "${formatCount(v.viewsCount)} views · ${v.category} · ${v.languageCode}",
                                     style = MaterialTheme.typography.labelSmall,
