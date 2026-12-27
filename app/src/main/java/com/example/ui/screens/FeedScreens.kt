@@ -86,6 +86,7 @@ import com.example.ui.util.SearchFilter
 import com.example.ui.util.SearchSuggestionKind
 import com.example.ui.util.SoundEffectsManager
 import com.example.data.SeedCatalog
+import com.example.data.UiState
 import com.example.data.VideoRecord
 import kotlinx.coroutines.launch
 import com.example.ui.components.IndiaTikTokLoadingView
@@ -299,6 +300,7 @@ fun VerticalFeedScreen(
                     vm.recordTouchEvent()
                     onNavigate(AppRoute.HASHTAG_DETAIL, tag)
                 },
+                onVideoViewed = { vm.recordView(video) },
                 onTelemetry = { vm.updateVideoTelemetry(it) },
             )
         }
@@ -1356,9 +1358,13 @@ fun WatchVideoScreen(
     onNavigate: (AppRoute, String) -> Unit,
 ) {
     val videos by vm.feedVideos.collectAsState()
-    val inFeed = remember(videos, videoId) {
+    val myVideosState by vm.myVideos.collectAsState()
+    val inMine = remember(myVideosState, videoId) {
+        (myVideosState as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
+    }
+    val inFeed = remember(videos, inMine, videoId) {
         if (videoId.isBlank()) videos.firstOrNull() ?: SeedCatalog.licensedPreviewVideos.first()
-        else videos.firstOrNull { it.id == videoId }
+        else videos.firstOrNull { it.id == videoId } ?: inMine
     }
     var resolvedVideo by remember(videoId) { mutableStateOf(inFeed) }
     var isResolving by remember(videoId) { mutableStateOf(videoId.isNotBlank() && inFeed == null) }
@@ -1418,70 +1424,17 @@ fun WatchVideoScreen(
         return
     }
 
-    val url = com.example.ui.util.MediaDownloader.buildShareUrl(video.id)
-    val deepLink = com.example.ui.util.MediaDownloader.buildAppDeepLink(video.id)
-    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().background(NoirBackground),
-        contentPadding = PaddingValues(horizontal = 0.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NoirBackground),
     ) {
-        item {
-            // ~30% wider equally centered preview (750dp -> 975dp); height strictly unchanged (605dp / 675dp)
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                val previewHeight = if (maxWidth >= 600.dp) 675.dp else 605.dp
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 975.dp)
-                        .height(previewHeight),
-                ) {
-                    VerticalFeedScreen(
-                        vm = vm,
-                        videos = listOf(video),
-                        onNavigate = onNavigate,
-                        initialVideoId = video.id,
-                    )
-                }
-            }
-        }
-        item {
-            Surface(
-                color = NoirSurfaceElevated,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, NoirBorder),
-                modifier = Modifier.fillMaxWidth().widthIn(max = 975.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    QrCodeView(payload = url, size = 104.dp)
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Unique Share Link", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
-                        Text(url, style = MaterialTheme.typography.labelMedium, color = CrimsonPrimary)
-                        Text("App Deep Link: $deepLink", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
-                        Text("Opens this exact video inside KABRAZO with likes, comments & creator intact.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(url))
-                                vm.showFeedbackMessage("Copied share link: $url")
-                            },
-                            border = BorderStroke(1.dp, CrimsonPrimary),
-                            modifier = Modifier.padding(top = 4.dp).height(48.dp).testTag("watch_copy_share_link"),
-                        ) {
-                            Text("Copy Share Link", color = CrimsonPrimary)
-                        }
-                    }
-                }
-            }
-        }
+        VerticalFeedScreen(
+            vm = vm,
+            videos = listOf(video),
+            onNavigate = onNavigate,
+            initialVideoId = video.id,
+        )
     }
 }
 

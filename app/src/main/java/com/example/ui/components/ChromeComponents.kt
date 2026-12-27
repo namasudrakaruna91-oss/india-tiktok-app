@@ -50,9 +50,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -89,9 +91,12 @@ fun AppTopBar(
     transparentOverlay: Boolean = false,
 ) {
     Surface(
-        color = if (transparentOverlay) Color(0x8809090A) else NoirBackground,
+        color = if (transparentOverlay) Color.Transparent else NoirBackground,
         modifier = Modifier.fillMaxWidth(),
     ) {
+        val textShadow = if (transparentOverlay) {
+            Shadow(color = Color(0xCC000000), offset = Offset(0f, 1.5f), blurRadius = 8f)
+        } else null
         Column {
             Row(
                 modifier = Modifier
@@ -106,23 +111,45 @@ fun AppTopBar(
                         onClick = onBack,
                         modifier = Modifier.testTag("top_bar_back"),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_back),
-                            tint = NoirTextPrimary,
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            if (transparentOverlay) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null,
+                                    tint = Color(0x99000000),
+                                    modifier = Modifier.padding(top = 1.5.dp).size(26.dp),
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                tint = NoirTextPrimary,
+                            )
+                        }
                     }
                     IndiaTikTokLogo(
                         size = IndiaTikTokLogoSize.MINI,
                         showBorder = false,
-                        modifier = Modifier.padding(end = 8.dp),
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .then(
+                                if (transparentOverlay) {
+                                    Modifier.shadow(elevation = 6.dp, shape = RoundedCornerShape(6.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                                } else Modifier
+                            ),
                         testTag = "top_bar_logo_mini",
                     )
                 } else {
                     IndiaTikTokLogo(
                         size = IndiaTikTokLogoSize.SMALL,
                         showBorder = true,
-                        modifier = Modifier.padding(start = 6.dp, end = 10.dp),
+                        modifier = Modifier
+                            .padding(start = 6.dp, end = 10.dp)
+                            .then(
+                                if (transparentOverlay) {
+                                    Modifier.shadow(elevation = 6.dp, shape = RoundedCornerShape(8.dp), ambientColor = Color.Black, spotColor = Color.Black)
+                                } else Modifier
+                            ),
                         testTag = "top_bar_logo",
                     )
                 }
@@ -132,6 +159,7 @@ fun AppTopBar(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.6.sp,
+                        shadow = textShadow,
                     ),
                     color = NoirTextPrimary,
                     maxLines = 1,
@@ -156,11 +184,21 @@ fun AppTopBar(
                     onClick = onSearchClick,
                     modifier = Modifier.testTag("top_bar_search_btn"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.cd_search),
-                        tint = NoirTextPrimary,
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        if (transparentOverlay) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = Color(0x99000000),
+                                modifier = Modifier.padding(top = 1.5.dp).size(26.dp),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = stringResource(R.string.cd_search),
+                            tint = NoirTextPrimary,
+                        )
+                    }
                 }
 
                 if (!transparentOverlay) {

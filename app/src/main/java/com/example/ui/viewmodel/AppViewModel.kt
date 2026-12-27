@@ -222,16 +222,23 @@ class AppViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     private val _locallyFlaggedAdultIds = MutableStateFlow<Set<String>>(emptySet())
+    private val viewedVideoIdsThisSession: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    private val _viewedBaselineCounts = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     val feedVideos: StateFlow<List<VideoRecord>> = combine(
         approvedVideosRemote,
         _locallyFlaggedAdultIds,
-    ) { state, flaggedIds ->
+        _viewedBaselineCounts,
+    ) { state, flaggedIds, viewBaselines ->
         val remote = (state as? UiState.Success)?.data.orEmpty().filter { it.status == "approved" }
         val combined = if (remote.isNotEmpty()) remote + SeedCatalog.licensedPreviewVideos
         else SeedCatalog.licensedPreviewVideos
-        FeedAndSocialHelpers.deduplicateVideos(combined)
-            .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) }
+        val boosted = FeedAndSocialHelpers.applySessionViewBoost(
+            FeedAndSocialHelpers.deduplicateVideos(combined)
+                .filter { AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(it, flaggedIds) },
+            viewBaselines,
+        )
+        boosted
     }
         .stateIn(
             viewModelScope,
@@ -259,10 +266,17 @@ class AppViewModel(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val myVideos: StateFlow<UiState<List<VideoRecord>>> =
-        _profileVideosRefreshTrigger
-            .flatMapLatest { repository.observeMyVideos(currentUserId) }
-            .unwrapFirestoreUiState("Failed to load your videos")
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+        combine(
+            _profileVideosRefreshTrigger.flatMapLatest { repository.observeMyVideos(currentUserId) }
+                .unwrapFirestoreUiState("Failed to load your videos"),
+            _viewedBaselineCounts,
+        ) { state, viewBaselines ->
+            if (state is UiState.Success) {
+                UiState.Success(FeedAndSocialHelpers.applySessionViewBoost(state.data, viewBaselines))
+            } else {
+                state
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val moderationVideos: StateFlow<UiState<List<VideoRecord>>> =
         (if (isVerifiedOwner) repository.observeAllVideosForModeration() else repository.observeMyVideos(currentUserId))
@@ -848,6 +862,7 @@ class AppViewModel(
         val clean = videoId.trim()
         if (clean.isEmpty()) return null
         feedVideos.value.firstOrNull { it.id == clean }?.let { return it }
+        (myVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == clean }?.let { return it }
         return repository.fetchVideoById(clean).getOrNull()
     }
 
@@ -1026,6 +1041,21 @@ class AppViewModel(
             val res = repository.incrementShareCount(videoId)
             if (res.isFailure) {
                 showToast(res.exceptionOrNull()?.localizedMessage ?: "Could not update share count")
+            }
+        }
+    }
+
+    fun recordView(video: VideoRecord) {
+        val videoId = video.id.trim()
+        if (videoId.isEmpty() || !viewedVideoIdsThisSession.add(videoId)) return
+        val baseline = video.viewsCount.coerceAtLeast(0L)
+        _viewedBaselineCounts.value = _viewedBaselineCounts.value + (videoId to baseline)
+        if (videoId.startsWith("preview_") || video.status != "approved") return
+        viewModelScope.launch {
+            val res = repository.incrementViewCount(videoId)
+            if (res.isFailure) {
+                _viewedBaselineCounts.value = _viewedBaselineCounts.value - videoId
+                android.util.Log.w("ViewCount", "View increment failed for $videoId: ${res.exceptionOrNull()?.message}")
             }
         }
     }

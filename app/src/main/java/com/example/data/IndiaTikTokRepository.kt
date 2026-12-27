@@ -1092,6 +1092,19 @@ class IndiaTikTokRepository(
             }
         }
 
+    suspend fun incrementViewCount(videoId: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Videos/$videoId") {
+            requireUid()
+            if (!videoId.startsWith("preview_")) {
+                db.collection("Videos").document(videoId).update(
+                    mapOf(
+                        "viewsCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+        }
+
     suspend fun toggleFollow(targetUserId: String, targetUsername: String, currentlyFollowing: Boolean): Result<Unit> =
         runSafe(OperationType.WRITE, "Follows") {
             val uid = requireUid()

@@ -222,4 +222,55 @@ object FeedAndSocialHelpers {
             }
         }
     }
+
+    /**
+     * Formats time elapsed since upload (e.g., "Just now", "5m ago", "2h ago", "3d ago").
+     * Returns an empty string when no upload timestamp is available so UI never shows "0s".
+     */
+    fun formatRelativeTime(createdAtMillis: Long?, nowMillis: Long = System.currentTimeMillis()): String {
+        if (createdAtMillis == null || createdAtMillis <= 0L) return ""
+        val diffSec = ((nowMillis - createdAtMillis) / 1000L).coerceAtLeast(0L)
+        return when {
+            diffSec < 60L -> "Just now"
+            diffSec < 3_600L -> "${diffSec / 60L}m ago"
+            diffSec < 86_400L -> "${diffSec / 3_600L}h ago"
+            diffSec < 604_800L -> "${diffSec / 86_400L}d ago"
+            diffSec < 2_592_000L -> "${diffSec / 604_800L}w ago"
+            diffSec < 31_536_000L -> "${diffSec / 2_592_000L}mo ago"
+            else -> "${diffSec / 31_536_000L}y ago"
+        }
+    }
+
+    /**
+     * Parses a CREATOR_CONNECTIONS route param like "karuna_777|following" into
+     * (username, initialTab). Defaults initialTab to "Followers".
+     */
+    fun parseConnectionParam(param: String): Pair<String, String> {
+        val raw = param.trim()
+        val sep = raw.indexOf('|')
+        if (sep < 0) return raw to "Followers"
+        val username = raw.substring(0, sep).trim()
+        val tabRaw = raw.substring(sep + 1).trim().lowercase()
+        val tab = if (tabRaw == "following") "Following" else "Followers"
+        return username to tab
+    }
+
+    /**
+     * Applies optimistic session view increments without double-counting once Firestore's
+     * real-time snapshot delivers a value greater than the recorded baseline.
+     */
+    fun applySessionViewBoost(
+        videos: List<VideoRecord>,
+        baselines: Map<String, Long>,
+    ): List<VideoRecord> {
+        if (baselines.isEmpty()) return videos
+        return videos.map { video ->
+            val baseline = baselines[video.id]
+            if (baseline != null && video.viewsCount <= baseline) {
+                video.copy(viewsCount = baseline + 1L)
+            } else {
+                video
+            }
+        }
+    }
 }

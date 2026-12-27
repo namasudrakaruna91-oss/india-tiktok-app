@@ -71,6 +71,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -419,6 +420,7 @@ fun VerticalVideoPlayer(
     canAutoAdvance: Boolean = false,
     onToggleAutoScroll: () -> Unit = {},
     onVideoCompleted: () -> Unit = {},
+    onVideoViewed: () -> Unit = {},
     onTelemetry: (VideoPlaybackTelemetry) -> Unit = {},
     attachedAudioUrl: String = "",
     modifier: Modifier = Modifier,
@@ -454,6 +456,7 @@ fun VerticalVideoPlayer(
     val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
     val currentCanAutoAdvance by rememberUpdatedState(canAutoAdvance)
     val currentOnVideoCompleted by rememberUpdatedState(onVideoCompleted)
+    val currentOnVideoViewed by rememberUpdatedState(onVideoViewed)
 
     val audioScope = rememberCoroutineScope()
     val attachedMusicPlayer = remember(context, video.id) { MusicPreviewPlayer(context.applicationContext, audioScope) }
@@ -677,6 +680,21 @@ fun VerticalVideoPlayer(
         }
     }
 
+    // Count a view once this video actually plays for more than 2 seconds
+    var playedMsForView by remember(video.id) { mutableLongStateOf(0L) }
+    var viewReportedLocally by remember(video.id) { mutableStateOf(false) }
+    LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, videoError, video.id) {
+        if (viewReportedLocally) return@LaunchedEffect
+        while (isActive && isPrepared && !paused && lifecycleResumed && videoError == null && !viewReportedLocally) {
+            delay(250L)
+            playedMsForView += 250L
+            if (playedMsForView > 2000L) {
+                viewReportedLocally = true
+                currentOnVideoViewed()
+            }
+        }
+    }
+
     LaunchedEffect(textureViewRef, videoWidth, videoHeight) {
         applyVideoTransform(textureViewRef, videoWidth, videoHeight)
     }
@@ -887,9 +905,9 @@ fun VerticalVideoPlayer(
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0x8809090A),
-                            0.32f to Color.Transparent,
-                            0.62f to Color(0x3309090A),
+                            0.0f to Color.Transparent,
+                            0.55f to Color.Transparent,
+                            0.78f to Color(0x3309090A),
                             1.0f to Color(0xE609090A),
                         )
                     )
@@ -1113,8 +1131,13 @@ fun VerticalVideoPlayer(
                             tint = NoirTextSecondary,
                             modifier = Modifier.size(14.dp),
                         )
+                        val viewLabel = if (video.viewsCount == 1L) "1 view" else "${formatCount(video.viewsCount)} views"
+                        val timeAgo = remember(video.createdAt) {
+                            FeedAndSocialHelpers.formatRelativeTime(video.createdAt?.toDate()?.time)
+                        }
+                        val metaLine = if (timeAgo.isNotBlank()) "$viewLabel · $timeAgo" else viewLabel
                         Text(
-                            text = "${formatCount(video.viewsCount)} views · ${video.languageCode} · ${video.durationSec}s",
+                            text = metaLine,
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
                         )

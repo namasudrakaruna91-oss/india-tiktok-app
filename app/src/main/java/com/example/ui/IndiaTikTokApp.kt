@@ -414,7 +414,7 @@ private fun AuthenticatedShell(
 
     BackHandler(enabled = showMusicLibrary || backStack.size > 1) { popBack() }
 
-    val isFullScreenFeed = current.route == AppRoute.HOME
+    val isFullScreenFeed = current.route == AppRoute.HOME || current.route == AppRoute.WATCH
     val isAuthSubRoute = current.route in setOf(AppRoute.LOGIN, AppRoute.SIGNUP, AppRoute.OWNER_LOGIN)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(NoirBackground)) {
@@ -618,6 +618,8 @@ private fun AuthenticatedShell(
                     if (isFullScreenFeed) {
                         AppTopBar(
                             title = "KABRAZO",
+                            showBack = current.route == AppRoute.WATCH,
+                            onBack = { popBack() },
                             onSearchClick = { navigate(AppRoute.SEARCH) },
                             onMenuClick = { showDirectorySheet = true },
                             onOwnerClick = { navigate(if (vm.isVerifiedOwner) AppRoute.OWNER else AppRoute.OWNER_LOGIN) },

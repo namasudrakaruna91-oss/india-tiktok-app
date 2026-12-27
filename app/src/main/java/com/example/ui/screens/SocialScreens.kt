@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -164,6 +167,9 @@ fun ProfileScreen(
     val myCopyrightClaims by vm.myCopyrightClaims.collectAsState()
     val copyrightError by vm.copyrightError.collectAsState()
     val isPermittedDeveloper by vm.isPermittedDeveloper.collectAsState()
+    val listState = rememberLazyListState()
+    val profileScope = rememberCoroutineScope()
+    val myHandle = user?.username?.takeIf { it.isNotBlank() } ?: vm.currentUserEmail.substringBefore("@")
     var tab by remember { mutableStateOf("Videos") }
     var deleteTarget by remember { mutableStateOf<VideoRecord?>(null) }
     var appealTarget by remember { mutableStateOf<CopyrightClaimRecord?>(null) }
@@ -251,6 +257,7 @@ fun ProfileScreen(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().background(NoirBackground),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -340,18 +347,25 @@ fun ProfileScreen(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
+                    val gridScrollIndex = if (lastUploadLog.hasEntry) 2 else 1
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                     ) {
-                        StatPill("Videos", formatCount(myVideos.size.toLong())) { tab = "Videos" }
-                        StatPill("Followers", formatCount(myFollowers.size.toLong())) {
-                            onNavigate(AppRoute.CREATOR_CONNECTIONS, user?.username ?: vm.currentUserEmail.substringBefore("@"))
+                        StatPill("Videos", formatCount(myVideos.size.toLong()), testTag = "profile_stat_videos") {
+                            tab = "Videos"
+                            profileScope.launch { listState.animateScrollToItem(gridScrollIndex) }
                         }
-                        StatPill("Following", formatCount(followedIds.size.toLong())) {
-                            onNavigate(AppRoute.CREATOR_CONNECTIONS, user?.username ?: vm.currentUserEmail.substringBefore("@"))
+                        StatPill("Followers", formatCount(myFollowers.size.toLong()), testTag = "profile_stat_followers") {
+                            onNavigate(AppRoute.CREATOR_CONNECTIONS, "$myHandle|followers")
                         }
-                        StatPill("Saved", formatCount(savedIds.size.toLong())) { tab = "Saved" }
+                        StatPill("Following", formatCount(followedIds.size.toLong()), testTag = "profile_stat_following") {
+                            onNavigate(AppRoute.CREATOR_CONNECTIONS, "$myHandle|following")
+                        }
+                        StatPill("Saved", formatCount(savedIds.size.toLong()), testTag = "profile_stat_saved") {
+                            tab = "Saved"
+                            profileScope.launch { listState.animateScrollToItem(gridScrollIndex) }
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -617,89 +631,85 @@ fun ProfileScreen(
                 }
             }
         } else {
-            items(myVideos, key = { it.id }) { v ->
-                Surface(
-                    onClick = { onNavigate(AppRoute.WATCH, v.id) },
-                    color = NoirSurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, NoirBorder),
+            items(myVideos.chunked(2), key = { row -> "my_" + row.joinToString("_") { it.id } }) { rowVideos ->
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary, maxLines = 2)
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    rowVideos.forEach { v ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            VideoGridCard(
+                                video = v,
+                                onClick = { onNavigate(AppRoute.WATCH, v.id) },
+                            )
+                            Surface(
+                                color = Color(0xCC09090A),
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(
+                                    0.8.dp,
+                                    when (v.status) {
+                                        "approved" -> SuccessGreen.copy(alpha = 0.7f)
+                                        "pending" -> WarningAmber.copy(alpha = 0.7f)
+                                        else -> CrimsonPrimary.copy(alpha = 0.7f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(start = 8.dp, top = 34.dp),
                             ) {
                                 Text(
-                                    "${if (v.mediaType.equals("photo", true)) "PHOTO" else "VIDEO"} · ${v.category} · ${v.languageCode}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NoirTextMuted,
+                                    text = v.status.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = when (v.status) {
+                                        "approved" -> SuccessGreen
+                                        "pending" -> WarningAmber
+                                        else -> CrimsonPrimary
+                                    },
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (v.copyrightStatus == "under_review" || v.copyrightStatus == "blocked") {
                                 Surface(
-                                    color = when (v.status) {
-                                        "approved" -> SuccessGreen.copy(alpha = 0.2f)
-                                        "pending" -> WarningAmber.copy(alpha = 0.2f)
-                                        else -> CrimsonSoft
-                                    },
+                                    color = Color(0xDD09090A),
                                     shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.8.dp, CrimsonPrimary),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(start = 8.dp, top = 58.dp),
                                 ) {
                                     Text(
-                                        v.status.uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = when (v.status) {
-                                            "approved" -> SuccessGreen
-                                            "pending" -> WarningAmber
-                                            else -> CrimsonPrimary
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        text = if (v.copyrightStatus == "blocked") "BLOCKED" else "REVIEW",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = CrimsonPrimary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                     )
                                 }
-                                if (tab == "Videos") {
-                                    val syncedColor = if (v.storageSynced) SuccessGreen else WarningAmber
-                                    Surface(
-                                        color = syncedColor.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(6.dp),
+                            }
+                            if (v.userId == vm.currentUserId || vm.isVerifiedOwner) {
+                                Surface(
+                                    color = Color(0xBB09090A),
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, Color(0x55FFFFFF)),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = { deleteTarget = v },
+                                        modifier = Modifier.testTag("delete_my_media_${v.id}"),
                                     ) {
-                                        Text(
-                                            if (v.storageSynced) "CLOUD SYNCED" else "LOCAL ONLY",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = syncedColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        Icon(
+                                            imageVector = Icons.Filled.Delete,
+                                            contentDescription = "Delete my upload",
+                                            tint = NoirTextPrimary,
+                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    if (v.copyrightStatus == "under_review" || v.copyrightStatus == "blocked") {
-                                        Surface(
-                                            color = CrimsonSoft,
-                                            shape = RoundedCornerShape(6.dp),
-                                        ) {
-                                            Text(
-                                                if (v.copyrightStatus == "blocked") "COPYRIGHT BLOCKED" else "Copyright Claim - Under Review",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = CrimsonPrimary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            )
-                                        }
-                                    }
                                 }
-                            }
-                        }
-                        if (tab == "Videos" && (v.userId == vm.currentUserId || vm.isVerifiedOwner)) {
-                            IconButton(
-                                onClick = { deleteTarget = v },
-                                modifier = Modifier.testTag("delete_my_media_${v.id}"),
-                            ) {
-                                Icon(Icons.Filled.Delete, contentDescription = "Delete my upload", tint = NoirTextMuted)
                             }
                         }
                     }
+                    if (rowVideos.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -719,13 +729,29 @@ fun ProfileScreen(
 }
 
 @Composable
-private fun StatPill(label: String, value: String, onClick: () -> Unit) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.clickable(onClick = onClick).padding(8.dp),
+private fun StatPill(
+    label: String,
+    value: String,
+    testTag: String = "",
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .widthIn(min = 64.dp)
+            .heightIn(min = 48.dp)
+            .then(if (testTag.isNotBlank()) Modifier.testTag(testTag) else Modifier),
     ) {
-        Text(value, style = MaterialTheme.typography.titleLarge, color = NoirTextPrimary)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+        ) {
+            Text(value, style = MaterialTheme.typography.titleLarge, color = NoirTextPrimary)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+        }
     }
 }
 
@@ -2480,17 +2506,29 @@ fun CreatorDirectoryScreen(
     val activeFollowers by vm.activeCreatorFollowers.collectAsState()
     val activeFollowing by vm.activeCreatorFollowing.collectAsState()
 
-    val isSingleCreator = selectedUsername.isNotBlank()
-    val targetProfile = remember(profiles, selectedUsername) {
-        if (!isSingleCreator) null
-        else profiles.firstOrNull { it.username.equals(selectedUsername, ignoreCase = true) }
+    val currentUserState by vm.currentUser.collectAsState()
+    val myUsername = (currentUserState as? UiState.Success)?.data?.username.orEmpty()
+    val myEmailHandle = vm.currentUserEmail.substringBefore("@")
+    val (parsedHandle, parsedTab) = remember(selectedUsername) {
+        FeedAndSocialHelpers.parseConnectionParam(selectedUsername)
     }
-    val targetVideoSample = remember(videos, selectedUsername) {
+    val isSingleCreator = parsedHandle.isNotBlank()
+    val targetProfile = remember(profiles, parsedHandle) {
         if (!isSingleCreator) null
-        else videos.firstOrNull { it.creatorUsername.equals(selectedUsername, ignoreCase = true) }
+        else profiles.firstOrNull { it.username.equals(parsedHandle, ignoreCase = true) }
     }
-    val targetUid = targetProfile?.userId ?: targetVideoSample?.userId.orEmpty()
-    val targetHandle = targetProfile?.username ?: targetVideoSample?.creatorUsername ?: selectedUsername
+    val targetVideoSample = remember(videos, parsedHandle) {
+        if (!isSingleCreator) null
+        else videos.firstOrNull { it.creatorUsername.equals(parsedHandle, ignoreCase = true) }
+    }
+    val isCurrentUserHandle = isSingleCreator && (
+        (myUsername.isNotBlank() && parsedHandle.equals(myUsername, ignoreCase = true)) ||
+            (myEmailHandle.isNotBlank() && parsedHandle.equals(myEmailHandle, ignoreCase = true))
+        )
+    val targetUid = targetProfile?.userId?.takeIf { it.isNotBlank() }
+        ?: targetVideoSample?.userId?.takeIf { it.isNotBlank() }
+        ?: if (isCurrentUserHandle) vm.currentUserId else ""
+    val targetHandle = targetProfile?.username ?: targetVideoSample?.creatorUsername ?: parsedHandle
     val targetDisplay = targetProfile?.displayName?.ifBlank { targetHandle }
         ?: targetVideoSample?.creatorDisplayName?.ifBlank { targetHandle }
         ?: targetHandle
@@ -2528,7 +2566,7 @@ fun CreatorDirectoryScreen(
         FeedAndSocialHelpers.resolveConnections(activeFollowing, profiles, isFollowersList = false)
     }
 
-    var connectionTab by remember { mutableStateOf("Followers") }
+    var connectionTab by remember(parsedHandle, parsedTab) { mutableStateOf(parsedTab) }
 
     val directoryProfiles = remember(profiles, videos) {
         if (profiles.isNotEmpty()) profiles
@@ -2669,11 +2707,11 @@ fun CreatorDirectoryScreen(
                             }
                             StatPill("Followers", formatCount(creatorStats.followersCount)) {
                                 connectionTab = "Followers"
-                                if (!showConnectionsOnly) onNavigate(AppRoute.CREATOR_CONNECTIONS, targetHandle)
+                                if (!showConnectionsOnly) onNavigate(AppRoute.CREATOR_CONNECTIONS, "$targetHandle|followers")
                             }
                             StatPill("Following", formatCount(creatorStats.followingCount)) {
                                 connectionTab = "Following"
-                                if (!showConnectionsOnly) onNavigate(AppRoute.CREATOR_CONNECTIONS, targetHandle)
+                                if (!showConnectionsOnly) onNavigate(AppRoute.CREATOR_CONNECTIONS, "$targetHandle|following")
                             }
                             StatPill("Likes", formatCount(creatorStats.totalLikes)) {}
                         }

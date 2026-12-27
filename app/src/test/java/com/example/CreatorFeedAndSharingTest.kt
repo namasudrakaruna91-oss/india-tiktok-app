@@ -22,6 +22,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -200,5 +201,76 @@ class CreatorFeedAndSharingTest {
         assertFalse("android.permission.READ_MEDIA_AUDIO" in perms)
         assertFalse("android.permission.READ_EXTERNAL_STORAGE" in perms)
         assertNotNull(MediaDownloader.buildShareUrl("check_1"))
+    }
+
+    @Test
+    fun `formatRelativeTime renders clean upload age without 0s fallback`() {
+        val now = 1_760_000_000_000L
+        assertEquals("", FeedAndSocialHelpers.formatRelativeTime(null, now))
+        assertEquals("", FeedAndSocialHelpers.formatRelativeTime(0L, now))
+        assertEquals("Just now", FeedAndSocialHelpers.formatRelativeTime(now - 20_000L, now))
+        assertEquals("5m ago", FeedAndSocialHelpers.formatRelativeTime(now - 5 * 60_000L, now))
+        assertEquals("2h ago", FeedAndSocialHelpers.formatRelativeTime(now - 2 * 3_600_000L, now))
+        assertEquals("3d ago", FeedAndSocialHelpers.formatRelativeTime(now - 3 * 86_400_000L, now))
+        assertEquals("2w ago", FeedAndSocialHelpers.formatRelativeTime(now - 14 * 86_400_000L, now))
+        assertEquals("2mo ago", FeedAndSocialHelpers.formatRelativeTime(now - 60L * 86_400_000L, now))
+        assertEquals("1y ago", FeedAndSocialHelpers.formatRelativeTime(now - 400L * 86_400_000L, now))
+    }
+
+    @Test
+    fun `parseConnectionParam honors followers and following tabs`() {
+        assertEquals("karuna_777" to "Followers", FeedAndSocialHelpers.parseConnectionParam("karuna_777"))
+        assertEquals("karuna_777" to "Followers", FeedAndSocialHelpers.parseConnectionParam("karuna_777|followers"))
+        assertEquals("karuna_777" to "Following", FeedAndSocialHelpers.parseConnectionParam("karuna_777|following"))
+        assertEquals("user_1" to "Following", FeedAndSocialHelpers.parseConnectionParam(" user_1 | FOLLOWING "))
+    }
+
+    @Test
+    fun `applySessionViewBoost increments once without double counting after Firestore sync`() {
+        val beforeSync = listOf(VideoRecord(id = "v1", viewsCount = 0L), VideoRecord(id = "v2", viewsCount = 5L))
+        val boostedBefore = FeedAndSocialHelpers.applySessionViewBoost(beforeSync, mapOf("v1" to 0L))
+        assertEquals(1L, boostedBefore.first { it.id == "v1" }.viewsCount)
+        assertEquals(5L, boostedBefore.first { it.id == "v2" }.viewsCount)
+
+        val afterSync = listOf(VideoRecord(id = "v1", viewsCount = 1L), VideoRecord(id = "v2", viewsCount = 5L))
+        val boostedAfter = FeedAndSocialHelpers.applySessionViewBoost(afterSync, mapOf("v1" to 0L))
+        assertEquals(1L, boostedAfter.first { it.id == "v1" }.viewsCount)
+    }
+
+    @Test
+    fun `transparent header, 2s atomic view increment, and profile grid playback are wired`() {
+        val root = File(System.getProperty("user.dir") ?: ".").let { cwd ->
+            if (File(cwd, "src/main").exists()) cwd.parentFile ?: cwd else cwd
+        }
+        val chrome = File(root, "app/src/main/java/com/example/ui/components/ChromeComponents.kt").readText()
+        assertTrue(chrome.contains("if (transparentOverlay) Color.Transparent else NoirBackground"))
+        assertTrue(chrome.contains("shadow = textShadow"))
+
+        val videoComp = File(root, "app/src/main/java/com/example/ui/components/VideoComponents.kt").readText()
+        assertTrue(videoComp.contains("0.0f to Color.Transparent"))
+        assertTrue(videoComp.contains("playedMsForView > 2000L"))
+        assertTrue(videoComp.contains("FeedAndSocialHelpers.formatRelativeTime"))
+        assertFalse(videoComp.contains("\${video.languageCode} · \${video.durationSec}s"))
+
+        val repo = File(root, "app/src/main/java/com/example/data/IndiaTikTokRepository.kt").readText()
+        assertTrue(repo.contains("suspend fun incrementViewCount("))
+        assertTrue(repo.contains("\"viewsCount\" to FieldValue.increment(1L)"))
+
+        val vmKt = File(root, "app/src/main/java/com/example/ui/viewmodel/AppViewModel.kt").readText()
+        assertTrue(vmKt.contains("viewedVideoIdsThisSession"))
+        assertTrue(vmKt.contains("fun recordView(video: VideoRecord)"))
+
+        val social = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
+        assertTrue(social.contains("profile_stat_videos"))
+        assertTrue(social.contains("profile_stat_followers"))
+        assertTrue(social.contains("profile_stat_following"))
+        assertTrue(social.contains("profile_stat_saved"))
+        assertTrue(social.contains("\$myHandle|followers"))
+        assertTrue(social.contains("\$myHandle|following"))
+        assertTrue(social.contains("items(myVideos.chunked(2)"))
+
+        val appKt = File(root, "app/src/main/java/com/example/ui/IndiaTikTokApp.kt").readText()
+        assertTrue(appKt.contains("current.route == AppRoute.HOME || current.route == AppRoute.WATCH"))
+        assertTrue(appKt.contains("showBack = current.route == AppRoute.WATCH"))
     }
 }
