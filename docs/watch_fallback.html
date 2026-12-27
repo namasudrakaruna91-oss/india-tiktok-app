@@ -6,12 +6,12 @@
   <title>KABRAZO — Short Video Platform</title>
   <meta name="description" content="KABRAZO is the official short-video platform for trending videos, creators, and music. Watch shared videos in the KABRAZO Android app." />
   <meta name="robots" content="index, follow" />
-  <link rel="canonical" href="https://indiatiktok.app/watch" />
+  <link rel="canonical" href="https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html" />
   <meta property="og:site_name" content="KABRAZO" />
   <meta property="og:title" content="KABRAZO — Short Video Platform" />
   <meta property="og:description" content="Watch trending short videos and creators on KABRAZO, the official short-video platform." />
   <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://indiatiktok.app/watch" />
+  <meta property="og:url" content="https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="KABRAZO — Short Video Platform" />
   <meta name="twitter:description" content="Watch trending short videos and creators on KABRAZO." />
@@ -24,7 +24,7 @@
         "@type": "WebSite",
         "name": "KABRAZO",
         "alternateName": "KABRAZO Short Video Platform",
-        "url": "https://indiatiktok.app/watch"
+        "url": "https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html"
       },
       {
         "@type": "SoftwareApplication",
@@ -138,19 +138,18 @@
     <h1>Open Shared Video</h1>
     <p id="status-copy">Tap below to open this exact video inside the KABRAZO Android app.</p>
     <div class="video-id" id="video-id-box">Video ID: loading…</div>
-    <a class="btn btn-primary" id="open-app-btn" href="indiatiktok://watch">Open in KABRAZO App</a>
-    <a class="btn btn-secondary" id="play-store-btn" href="https://play.google.com/store/apps/details?id=com.aistudio.indiatiktok.krntvx">Install / Get the App</a>
+    <a class="btn btn-primary" id="download-apk-btn" href="./downloads/kabrazo.apk" download="KABRAZO.apk">Download KABRAZO APK</a>
+    <a class="btn btn-secondary" id="open-app-btn" href="indiatiktok://watch">Open in KABRAZO App</a>
     <p class="note">
-      HOSTING TEMPLATE — Deploy this page at <code>https://indiatiktok.app/watch</code> and host
-      <code>/.well-known/assetlinks.json</code> (with your debug + release SHA-256 fingerprints)
-      to enable verified Android App Links auto-opening.
+      Hosted from the <code>web/watch.html</code> page of this project on GitHub Pages
+      (<code>https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html</code>).
     </p>
   </main>
 
   <script>
     (function () {
       var params = new URLSearchParams(window.location.search);
-      var rawId = (params.get("id") || "").trim();
+      var rawId = (params.get("v") || params.get("id") || "").trim();
       var pathParts = window.location.pathname.split("/").filter(Boolean);
       if (!rawId && pathParts.length >= 2 && pathParts[0] === "watch") {
         rawId = pathParts[1].trim();

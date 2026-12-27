@@ -599,7 +599,7 @@ service cloud.firestore {
 
     // --- 3. Videos (Pending on Create; Only Approved Publicly Listable) ---
     match /Videos/{videoId} {
-      allow get: if isValidId(videoId) && isSignedIn() && (existing().status == 'approved' || existing().userId == request.auth.uid || isOwnerOrAdmin());
+      allow get: if isValidId(videoId) && (existing().status == 'approved' || (isSignedIn() && (existing().userId == request.auth.uid || isOwnerOrAdmin())));
       allow list: if isSignedIn() && (existing().status == 'approved' || existing().userId == request.auth.uid || isOwnerOrAdmin());
       allow create: if isValidId(videoId) && isSignedIn()
         && isValidVideo(incoming())
@@ -1036,7 +1036,8 @@ service cloud.firestore {
 
     // --- AppUpdateConfig (Latest app version & update message; Owner-only write) ---
     match /AppUpdateConfig/{configId} {
-      allow get, list: if isValidId(configId) && isSignedIn();
+      allow get: if isValidId(configId) && (configId == 'latest' || isSignedIn());
+      allow list: if isValidId(configId) && isSignedIn();
       allow create, update: if isValidId(configId) && isOwnerAccount() && isValidAppUpdateConfig(incoming());
       allow delete: if false;
     }

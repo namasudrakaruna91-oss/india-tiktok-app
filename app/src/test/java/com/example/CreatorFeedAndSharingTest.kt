@@ -151,20 +151,22 @@ class CreatorFeedAndSharingTest {
 
         val msg = FeedAndSocialHelpers.buildShareMessage("karuna_777", "abc_123")
         assertTrue(msg.contains("@karuna_777"))
-        assertTrue(msg.contains("https://indiatiktok.app/watch?id=abc_123"))
+        assertTrue(msg.contains("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=abc_123"))
     }
 
     @Test
     fun `deep link extraction handles HTTPS custom scheme and rejects invalid URLs`() {
-        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch?id=vid_42")))
-        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://www.indiatiktok.app/watch?id=vid_42")))
+        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid_42")))
+        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?id=vid_42")))
         assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("indiatiktok://watch?id=vid_42")))
-        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch/vid_42")))
+        assertEquals("vid_42", MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch/vid_42")))
+        assertNull(MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch?id=vid_42")))
+        assertNull(MediaDownloader.extractSharedVideoId(Uri.parse("https://gen-lang-client-0412344879.web.app/watch.html?id=vid_42")))
         assertNull(MediaDownloader.extractSharedVideoId(Uri.parse("https://evil.example.com/watch?id=vid_42")))
-        assertNull(MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch?id=bad<script>")))
+        assertNull(MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=bad<script>")))
         assertNull(MediaDownloader.extractSharedVideoId(null))
         assertEquals("indiatiktok://watch?id=vid_42", MediaDownloader.buildAppDeepLink("vid_42"))
-        assertEquals("https://indiatiktok.app/watch?id=vid_42", MediaDownloader.buildShareUrl("vid_42"))
+        assertEquals("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid_42", MediaDownloader.buildShareUrl("vid_42"))
     }
 
     @Test

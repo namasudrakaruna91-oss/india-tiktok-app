@@ -58,7 +58,7 @@ fun DownloadGuideScreen(vm: AppViewModel, isGoPage: Boolean, onNavigate: (AppRou
         }
         item {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                QrCodeView(payload = "https://indiatiktok.app/download/go", size = 160.dp)
+                QrCodeView(payload = "https://${com.example.ui.util.MediaDownloader.SHARE_HOST}${com.example.ui.util.MediaDownloader.SHARE_PATH}", size = 160.dp)
                 Spacer(Modifier.height(10.dp))
                 Text("Scan to open the installation guide", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
             }

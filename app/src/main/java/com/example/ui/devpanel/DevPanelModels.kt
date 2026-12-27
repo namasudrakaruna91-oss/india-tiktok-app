@@ -591,7 +591,7 @@ object DevDiagnosticsRunner {
             }
             "share" -> {
                 val sampleUrl = MediaDownloader.buildShareUrl("test_vid_1")
-                val ok = sampleUrl == "https://indiatiktok.app/watch?id=test_vid_1"
+                val ok = sampleUrl == "${MediaDownloader.SHARE_BASE_URL}test_vid_1"
                 item.copy(
                     status = if (ok) DevCheckStatus.GREEN else DevCheckStatus.RED,
                     issue = if (ok) "Share link verified: $sampleUrl" else "Unexpected share link output: $sampleUrl",

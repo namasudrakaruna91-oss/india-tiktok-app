@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>KABRAZO — Watch Shared Video</title>
+  <meta name="description" content="Watch this shared short video on KABRAZO and download the KABRAZO Android APK." />
+  <meta name="theme-color" content="#09090A" />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html" />
+  <meta property="og:site_name" content="KABRAZO" />
+  <meta property="og:title" content="KABRAZO — Watch Shared Video" />
+  <meta property="og:description" content="Watch this shared short video on KABRAZO and download the KABRAZO Android APK." />
+  <meta property="og:type" content="video.other" />
+  <meta property="og:url" content="https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html" />
+  <link rel="icon" type="image/png" href="./assets/favicon.png" />
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #09090A;
+      --surface: #141417;
+      --border: #2A2A2F;
+      --accent: #E11D48;
+      --accent-hover: #F43F5E;
+      --text: #F9FAFB;
+      --muted: #A1A1AA;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at top, #23090E 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .page {
+      min-height: 100dvh;
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 16px 16px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 800;
+      font-size: 18px;
+      letter-spacing: 0.04em;
+    }
+    .brand img {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: rgba(225, 29, 72, 0.14);
+      border: 1px solid rgba(225, 29, 72, 0.45);
+      padding: 5px 10px;
+      border-radius: 999px;
+    }
+    .player-card {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 9 / 14;
+      max-height: 68dvh;
+      background: #000;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .player-video,
+    .player-poster {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #000;
+    }
+    .player-video {
+      object-fit: contain;
+    }
+    .player-poster {
+      object-fit: cover;
+    }
+    .player-status {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      text-align: center;
+      background: rgba(9, 9, 10, 0.72);
+      gap: 10px;
+    }
+    .spinner {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 3px solid rgba(255, 255, 255, 0.16);
+      border-top-color: var(--accent);
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .meta-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .creator {
+      font-weight: 700;
+      font-size: 16px;
+      color: var(--text);
+    }
+    .caption {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.45;
+      color: #E4E4E7;
+      word-break: break-word;
+    }
+    .stats {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .music {
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 15px;
+      text-decoration: none;
+      cursor: pointer;
+      border: none;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .hidden { display: none !important; }
+    .foot-note {
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      margin: 4px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="header">
+      <a class="brand" href="./index.html">
+        <img src="./assets/icon-192.png" alt="KABRAZO logo" />
+        <span>KABRAZO</span>
+      </a>
+      <span class="badge">Shared Video</span>
+    </header>
+
+    <section class="player-card" aria-label="Shared video player">
+      <video id="shared-video" class="player-video hidden" controls playsinline webkit-playsinline autoplay muted preload="auto"></video>
+      <img id="shared-poster" class="player-poster hidden" alt="Shared video preview" />
+      <div id="player-status" class="player-status">
+        <div class="spinner" id="status-spinner"></div>
+        <div id="status-text">Loading shared video…</div>
+      </div>
+    </section>
+
+    <section class="meta-card" aria-label="Video details">
+      <div class="creator" id="video-creator">KABRAZO Creator</div>
+      <p class="caption" id="video-caption">Opening shared video details…</p>
+      <div class="music hidden" id="video-music"></div>
+      <div class="stats" id="video-stats"></div>
+    </section>
+
+    <section class="actions">
+      <a id="download-apk-btn" class="btn btn-primary" href="./downloads/kabrazo.apk" download="KABRAZO.apk">
+        Download KABRAZO APK
+      </a>
+      <a id="open-app-btn" class="btn btn-secondary" href="indiatiktok://watch">
+        Open in KABRAZO App
+      </a>
+      <a id="open-web-btn" class="btn btn-secondary" href="./index.html">
+        Watch on KABRAZO Web
+      </a>
+    </section>
+
+    <p class="foot-note" id="share-note">
+      Install KABRAZO on Android to like, comment, upload up to 500 MB, and swipe the full feed.
+    </p>
+  </main>
+
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+    import {
+      getFirestore,
+      doc,
+      getDoc,
+    } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+    import {
+      FIREBASE_CONFIG,
+      FIRESTORE_DATABASE_ID,
+      PREVIEW_VIDEOS,
+      resolvePoster,
+    } from "./js/config.js";
+
+    const videoEl = document.getElementById("shared-video");
+    const posterEl = document.getElementById("shared-poster");
+    const statusBox = document.getElementById("player-status");
+    const spinner = document.getElementById("status-spinner");
+    const statusText = document.getElementById("status-text");
+    const creatorEl = document.getElementById("video-creator");
+    const captionEl = document.getElementById("video-caption");
+    const musicEl = document.getElementById("video-music");
+    const statsEl = document.getElementById("video-stats");
+    const openAppBtn = document.getElementById("open-app-btn");
+    const openWebBtn = document.getElementById("open-web-btn");
+    const downloadApkBtn = document.getElementById("download-apk-btn");
+    const shareNoteEl = document.getElementById("share-note");
+
+    async function resolveLatestApkButton(db) {
+      try {
+        const updateSnap = await getDoc(doc(db, "AppUpdateConfig", "latest"));
+        const remoteUrl = updateSnap.exists() ? safeHttpUrl(updateSnap.data()?.downloadUrl) : "";
+        if (remoteUrl) {
+          downloadApkBtn.href = remoteUrl;
+          downloadApkBtn.removeAttribute("download");
+          downloadApkBtn.target = "_blank";
+          downloadApkBtn.rel = "noopener";
+          return;
+        }
+      } catch (err) {
+        console.warn("AppUpdateConfig lookup skipped:", err);
+      }
+      try {
+        const probe = await fetch("./downloads/kabrazo.apk", { method: "HEAD" });
+        if (!probe.ok) {
+          shareNoteEl.textContent = "APK download link has not been set yet. Owner can add the GitHub Release APK URL in Owner Control Center → App Updates.";
+        }
+      } catch {
+        // Keep default fallback link
+      }
+    }
+
+    function safeHttpUrl(raw) {
+      const val = String(raw || "").trim();
+      return /^https?:\/\//i.test(val) ? val : "";
+    }
+
+    function formatCount(n) {
+      const num = Number(n) || 0;
+      if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+      if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+      return String(num);
+    }
+
+    function extractVideoId() {
+      const params = new URLSearchParams(window.location.search);
+      let rawId = (params.get("v") || params.get("id") || "").trim();
+      if (!rawId) {
+        const parts = window.location.pathname.split("/").filter(Boolean);
+        const watchIdx = parts.indexOf("watch");
+        if (watchIdx >= 0 && parts[watchIdx + 1]) rawId = parts[watchIdx + 1].trim();
+      }
+      return /^[a-zA-Z0-9_\-]{1,128}$/.test(rawId) ? rawId : "";
+    }
+
+    function showError(msg) {
+      spinner.classList.add("hidden");
+      statusBox.classList.remove("hidden");
+      statusText.textContent = msg;
+    }
+
+    function renderVideo(v) {
+      const handle = v.creatorUsername || v.creatorDisplayName || "creator";
+      creatorEl.textContent = `@${handle}`;
+      captionEl.textContent = v.caption || "KABRAZO short video";
+
+      if (v.songTitle) {
+        musicEl.textContent = v.singerName ? `♪ ${v.songTitle} — ${v.singerName}` : `♪ ${v.songTitle}`;
+        musicEl.classList.remove("hidden");
+      }
+
+      const parts = [];
+      if (v.viewsCount != null) parts.push(`${formatCount(v.viewsCount)} views`);
+      if (v.likesCount != null) parts.push(`${formatCount(v.likesCount)} likes`);
+      if (v.languageCode) parts.push(v.languageCode);
+      if (v.category) parts.push(v.category);
+      statsEl.textContent = parts.join(" · ");
+
+      const posterUrl = safeHttpUrl(v.thumbnailUrl) || resolvePoster(v.posterKey);
+      const mediaUrl = safeHttpUrl(v.secure_url || v.videoUrl);
+
+      if (mediaUrl) {
+        videoEl.poster = posterUrl;
+        videoEl.src = mediaUrl;
+        videoEl.classList.remove("hidden");
+        posterEl.classList.add("hidden");
+        statusBox.classList.add("hidden");
+
+        videoEl.addEventListener("loadedmetadata", () => {
+          const vw = videoEl.videoWidth;
+          const vh = videoEl.videoHeight;
+          const rect = videoEl.getBoundingClientRect();
+          if (vw > 0 && vh > 0 && rect.width > 0 && rect.height > 0) {
+            const vRatio = vw / vh;
+            const cRatio = rect.width / rect.height;
+            const cropFactor = Math.max(vRatio / cRatio, cRatio / vRatio);
+            videoEl.style.objectFit = cropFactor <= 1.85 ? "cover" : "contain";
+          }
+        });
+        videoEl.addEventListener("error", () => {
+          videoEl.classList.add("hidden");
+          posterEl.src = posterUrl;
+          posterEl.classList.remove("hidden");
+          showError("Could not play video stream here. Tap Open in KABRAZO App or Download KABRAZO APK.");
+        });
+        videoEl.play().catch(() => {
+          // Autoplay blocked by browser policy; native controls remain visible
+        });
+      } else {
+        posterEl.src = posterUrl;
+        posterEl.classList.remove("hidden");
+        videoEl.classList.add("hidden");
+        spinner.classList.add("hidden");
+        statusBox.classList.add("hidden");
+      }
+    }
+
+    async function load() {
+      const app = initializeApp(FIREBASE_CONFIG);
+      const db = getFirestore(app, FIRESTORE_DATABASE_ID);
+      resolveLatestApkButton(db);
+
+      const videoId = extractVideoId();
+      if (!videoId) {
+        creatorEl.textContent = "KABRAZO";
+        captionEl.textContent = "No video ID was included in this link. Download KABRAZO or open the web app to watch the feed.";
+        posterEl.src = "./assets/poster-mumbai.jpg";
+        posterEl.classList.remove("hidden");
+        spinner.classList.add("hidden");
+        statusBox.classList.add("hidden");
+        return;
+      }
+
+      const encoded = encodeURIComponent(videoId);
+      openAppBtn.href = `indiatiktok://watch?id=${encoded}`;
+      openWebBtn.href = `./index.html?v=${encoded}`;
+
+      const previewMatch = PREVIEW_VIDEOS.find((item) => item.id === videoId);
+      if (previewMatch) {
+        renderVideo(previewMatch);
+        return;
+      }
+
+      try {
+        const snap = await getDoc(doc(db, "Videos", videoId));
+        if (!snap.exists()) {
+          showError("This video is unavailable or awaiting approval.");
+          captionEl.textContent = "The requested video could not be found in KABRAZO.";
+          return;
+        }
+        renderVideo({ id: snap.id, ...snap.data() });
+      } catch (err) {
+        console.warn("Shared video load error:", err);
+        posterEl.src = "./assets/poster-mumbai.jpg";
+        posterEl.classList.remove("hidden");
+        showError("Tap Watch on KABRAZO Web or Open in KABRAZO App to view this video.");
+        captionEl.textContent = `Shared Video ID: ${videoId}`;
+      }
+    }
+
+    load();
+  </script>
+</body>
+</html>

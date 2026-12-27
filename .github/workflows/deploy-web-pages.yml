@@ -36,6 +36,7 @@ jobs:
           rm -f _site/firebase.hosting.json
           touch _site/.nojekyll
           test -f _site/index.html
+          test -f _site/watch.html
           test -f _site/manifest.webmanifest
           test -f _site/sw.js
           ls -la _site

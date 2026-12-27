@@ -53,11 +53,11 @@ class IndiaTikTokFunctionalTest {
     @Test
     fun `share link builds valid encoded watch url`() {
         assertEquals(
-            "https://indiatiktok.app/watch?id=vid_123",
+            "https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid_123",
             MediaDownloader.buildShareUrl("vid_123"),
         )
         assertEquals(
-            "https://indiatiktok.app/watch?id=vid%20with%20space",
+            "https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid%20with%20space",
             MediaDownloader.buildShareUrl(" vid with space "),
         )
     }
@@ -280,11 +280,15 @@ class IndiaTikTokFunctionalTest {
     fun `shared link deep-link parser accepts official urls and blocks external hosts`() {
         assertEquals(
             "vid_99",
-            MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch?id=vid_99")),
+            MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid_99")),
+        )
+        assertEquals(
+            "vid_legacy_99",
+            MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?id=vid_legacy_99")),
         )
         assertEquals(
             "vid_path_42",
-            MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch/vid_path_42")),
+            MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch/vid_path_42")),
         )
         assertEquals(
             "preview_mumbai_noir",
@@ -292,11 +296,11 @@ class IndiaTikTokFunctionalTest {
         )
         assertEquals(
             null,
-            MediaDownloader.extractSharedVideoId(Uri.parse("https://evil.example.com/watch?id=vid_99")),
+            MediaDownloader.extractSharedVideoId(Uri.parse("https://evil.example.com/watch?v=vid_99")),
         )
         assertEquals(
             null,
-            MediaDownloader.extractSharedVideoId(Uri.parse("https://indiatiktok.app/watch")),
+            MediaDownloader.extractSharedVideoId(Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html")),
         )
         assertEquals(
             null,
@@ -309,10 +313,10 @@ class IndiaTikTokFunctionalTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val pm = context.packageManager
 
-        val httpsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://indiatiktok.app/watch?id=vid_1"))
+        val httpsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid_1"))
         val httpsMatches = pm.queryIntentActivities(httpsIntent, 0)
         assertTrue(
-            "Expected MainActivity to resolve https://indiatiktok.app/watch",
+            "Expected MainActivity to resolve https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html",
             httpsMatches.any { it.activityInfo.name == MainActivity::class.java.name },
         )
 

@@ -71,7 +71,7 @@ object MissingSystemsChecker {
         val hasStorageSdk = hasClass("com.google.firebase.storage.FirebaseStorage")
         val hasFcmSdk = hasClass("com.google.firebase.messaging.FirebaseMessaging")
         val hasAppLinks = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://indiatiktok.app/watch?id=test"))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(MediaDownloader.buildShareUrl("test")))
             context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
                 .any { it.activityInfo.packageName == context.packageName }
         }.getOrDefault(false)
@@ -121,15 +121,15 @@ object MissingSystemsChecker {
                 id = "app_links",
                 name = "Android App Links",
                 status = if (hasAppLinks) "CONFIGURED" else "PARTIAL",
-                details = if (hasAppLinks) "MainActivity resolves https://indiatiktok.app/watch, www.indiatiktok.app/watch, and indiatiktok://watch." else "Intent filter not resolved by PackageManager check.",
+                details = if (hasAppLinks) "MainActivity resolves https://${MediaDownloader.SHARE_HOST}${MediaDownloader.SHARE_PATH} and indiatiktok://watch." else "Intent filter not resolved by PackageManager check.",
                 requiredAction = "Test opening a real shared link on a physical Android device.",
             ),
             MissingSystemItem(
                 id = "assetlinks",
                 name = "assetlinks.json (Domain Verify)",
                 status = "PARTIAL",
-                details = "Local template created at docs/assetlinks.json.template with debug SHA-256. Must still be hosted at https://indiatiktok.app/.well-known/assetlinks.json.",
-                requiredAction = "Add release keystore SHA-256 and host assetlinks.json on indiatiktok.app.",
+                details = "Local template created at docs/assetlinks.json.template with debug SHA-256. Must still be hosted at https://${MediaDownloader.SHARE_HOST}/.well-known/assetlinks.json.",
+                requiredAction = "Add release keystore SHA-256 and host assetlinks.json on ${MediaDownloader.SHARE_HOST}.",
             ),
             MissingSystemItem(
                 id = "upload_backend",

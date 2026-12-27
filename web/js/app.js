@@ -65,7 +65,7 @@ const state = {
   ownerMode: false,
   isOwner: false,
   currentTab: "home",
-  pendingSharedVideoId: new URLSearchParams(window.location.search).get("id") || "",
+  pendingSharedVideoId: new URLSearchParams(window.location.search).get("v") || new URLSearchParams(window.location.search).get("id") || "",
   deferredInstallPrompt: null,
   soundEnabled: false,
   autoScrollEnabled: false,
@@ -144,7 +144,25 @@ function getAllFeedVideos() {
 }
 
 // --- PWA Registration & Install Prompt ---
+async function loadLatestApkDownloadLink() {
+  const btn = $("download-apk-btn");
+  if (!btn) return;
+  try {
+    const snap = await getDoc(doc(db, "AppUpdateConfig", "latest"));
+    const remoteUrl = snap.exists() ? String(snap.data()?.downloadUrl || "").trim() : "";
+    if (/^https?:\/\//i.test(remoteUrl)) {
+      btn.href = remoteUrl;
+      btn.removeAttribute("download");
+      btn.target = "_blank";
+      btn.rel = "noopener";
+    }
+  } catch {
+    // Keep existing fallback href
+  }
+}
+
 function registerServiceWorker() {
+  loadLatestApkDownloadLink();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch((err) => {
       console.warn("SW registration skipped:", err?.message || err);
@@ -659,6 +677,17 @@ function renderFeed() {
         indicator?.classList.add("visible");
       }
     });
+    video.addEventListener("loadedmetadata", () => {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const rect = video.getBoundingClientRect();
+      if (vw > 0 && vh > 0 && rect.width > 0 && rect.height > 0) {
+        const vRatio = vw / vh;
+        const cRatio = rect.width / rect.height;
+        const cropFactor = Math.max(vRatio / cRatio, cRatio / vRatio);
+        video.style.objectFit = cropFactor <= 1.85 ? "cover" : "contain";
+      }
+    });
     video.addEventListener("ended", () => {
       if (state.autoScrollEnabled) {
         const next = item.nextElementSibling;
@@ -807,7 +836,7 @@ $("feed-container").addEventListener("click", async (e) => {
 
   if (action === "share") {
     const creator = btn.dataset.creator || "creator";
-    const url = `${window.location.origin}${window.location.pathname}?id=${encodeURIComponent(videoId)}`;
+    const url = `https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=${encodeURIComponent(videoId)}`;
     const text = `Watch @${creator}'s video on KABRAZO: ${url}`;
     try {
       if (navigator.share) {

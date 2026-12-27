@@ -24,6 +24,12 @@ data class PaginatedFeedSlice(
     val totalUnique: Int,
 )
 
+data class VideoScaleResult(
+    val scaleX: Float,
+    val scaleY: Float,
+    val useCenterCrop: Boolean,
+)
+
 data class ShareTarget(
     val id: String,
     val label: String,
@@ -179,5 +185,41 @@ object FeedAndSocialHelpers {
     fun computePlaybackProgress(positionMs: Long, durationMs: Long): Float {
         if (durationMs <= 0L) return 0f
         return (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Computes TextureView center-anchored scale factors preserving the source video's exact
+     * aspect ratio without stretching:
+     * - Matching/close orientation (cropFactor <= maxCropFactor) uses center-crop to fill 100%.
+     * - Mismatched extreme orientation (e.g. 16:9 landscape on a tall portrait phone) uses
+     *   center-fit so the full frame is centered without cutting off most of the picture.
+     */
+    fun computeVideoScale(
+        viewWidth: Float,
+        viewHeight: Float,
+        videoWidth: Float,
+        videoHeight: Float,
+        maxCropFactor: Float = 1.85f,
+    ): VideoScaleResult {
+        if (viewWidth <= 0f || viewHeight <= 0f || videoWidth <= 0f || videoHeight <= 0f) {
+            return VideoScaleResult(1f, 1f, useCenterCrop = false)
+        }
+        val videoAspect = videoWidth / videoHeight
+        val viewAspect = viewWidth / viewHeight
+        val cropFactor = maxOf(videoAspect / viewAspect, viewAspect / videoAspect)
+        val useCenterCrop = cropFactor <= maxCropFactor
+        return if (useCenterCrop) {
+            if (videoAspect > viewAspect) {
+                VideoScaleResult(scaleX = videoAspect / viewAspect, scaleY = 1f, useCenterCrop = true)
+            } else {
+                VideoScaleResult(scaleX = 1f, scaleY = viewAspect / videoAspect, useCenterCrop = true)
+            }
+        } else {
+            if (videoAspect > viewAspect) {
+                VideoScaleResult(scaleX = 1f, scaleY = viewAspect / videoAspect, useCenterCrop = false)
+            } else {
+                VideoScaleResult(scaleX = videoAspect / viewAspect, scaleY = 1f, useCenterCrop = false)
+            }
+        }
     }
 }

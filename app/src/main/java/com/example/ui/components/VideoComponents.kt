@@ -2,13 +2,17 @@ package com.example.ui.components
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
-import android.widget.VideoView
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -70,6 +74,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -422,23 +427,77 @@ fun VerticalVideoPlayer(
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
     val isPhoto = video.mediaType.equals("photo", ignoreCase = true)
-    val playableUrl = remember(video.id, video.videoUrl, isPhoto) {
-        if (isPhoto) null else video.videoUrl.takeIf { MediaDownloader.isPlayableUri(it) }
+    val rawVideoUrl = remember(video.id, video.videoUrl, video.secure_url, isPhoto) {
+        if (isPhoto) "" else video.videoUrl.ifBlank { video.secure_url }.trim()
+    }
+    val playableUrl = remember(video.id, rawVideoUrl, isPhoto) {
+        if (isPhoto) null else rawVideoUrl.takeIf { MediaDownloader.isPlayableUri(it) }
     }
     var paused by remember(video.id) { mutableStateOf(false) }
     var lifecycleResumed by remember { mutableStateOf(true) }
-    var isPrepared by remember(video.id, playableUrl) { mutableStateOf(false) }
-    var isLoading by remember(video.id, playableUrl) { mutableStateOf(playableUrl != null) }
-    var videoError by remember(video.id, playableUrl) { mutableStateOf<String?>(null) }
     var retryNonce by remember(video.id) { mutableIntStateOf(0) }
+    var isPrepared by remember(video.id, playableUrl, retryNonce) { mutableStateOf(false) }
+    var hasFirstFrame by remember(video.id, playableUrl, retryNonce) { mutableStateOf(false) }
+    var isLoading by remember(video.id, playableUrl, retryNonce) { mutableStateOf(playableUrl != null) }
+    var videoError by remember(video.id, playableUrl) { mutableStateOf<String?>(null) }
     var playbackProgress by remember(video.id, retryNonce) { mutableFloatStateOf(0f) }
+    var videoWidth by remember(video.id, playableUrl, retryNonce) { mutableIntStateOf(0) }
+    var videoHeight by remember(video.id, playableUrl, retryNonce) { mutableIntStateOf(0) }
     var activeMediaPlayer by remember(video.id, playableUrl, retryNonce) { mutableStateOf<MediaPlayer?>(null) }
-    var videoViewRef by remember(video.id, playableUrl, retryNonce) { mutableStateOf<VideoView?>(null) }
+    var activeSurface by remember(video.id, playableUrl, retryNonce) { mutableStateOf<Surface?>(null) }
+    var textureViewRef by remember(video.id, playableUrl, retryNonce) { mutableStateOf<TextureView?>(null) }
+
+    val currentIsActive by rememberUpdatedState(isActive)
+    val currentSoundEnabled by rememberUpdatedState(soundEnabled)
+    val currentPaused by rememberUpdatedState(paused)
+    val currentLifecycleResumed by rememberUpdatedState(lifecycleResumed)
+    val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
+    val currentCanAutoAdvance by rememberUpdatedState(canAutoAdvance)
+    val currentOnVideoCompleted by rememberUpdatedState(onVideoCompleted)
+
     val audioScope = rememberCoroutineScope()
     val attachedMusicPlayer = remember(context, video.id) { MusicPreviewPlayer(context.applicationContext, audioScope) }
     val safeAttachedAudioUrl = remember(attachedAudioUrl) { attachedAudioUrl.trim() }
     val hasAttachedMusic = safeAttachedAudioUrl.isNotEmpty()
     var attachedMusicStarted by remember(video.id, safeAttachedAudioUrl) { mutableStateOf(false) }
+
+    fun applyVideoTransform(view: TextureView?, vW: Int, vH: Int) {
+        val target = view ?: return
+        val viewW = target.width.toFloat()
+        val viewH = target.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f || vW <= 0 || vH <= 0) return
+        val scale = FeedAndSocialHelpers.computeVideoScale(
+            viewWidth = viewW,
+            viewHeight = viewH,
+            videoWidth = vW.toFloat(),
+            videoHeight = vH.toFloat(),
+        )
+        val matrix = Matrix()
+        matrix.setScale(scale.scaleX, scale.scaleY, viewW / 2f, viewH / 2f)
+        target.setTransform(matrix)
+    }
+
+    fun releaseActivePlayer() {
+        val mp = activeMediaPlayer
+        activeMediaPlayer = null
+        runCatching { mp?.setOnPreparedListener(null) }
+        runCatching { mp?.setOnCompletionListener(null) }
+        runCatching { mp?.setOnErrorListener(null) }
+        runCatching { mp?.setOnInfoListener(null) }
+        runCatching { mp?.setOnVideoSizeChangedListener(null) }
+        runCatching {
+            if (mp != null) {
+                if (mp.isPlaying) mp.stop()
+                mp.reset()
+                mp.release()
+            }
+        }
+        val surf = activeSurface
+        activeSurface = null
+        runCatching { surf?.release() }
+        isPrepared = false
+        hasFirstFrame = false
+    }
 
     DisposableEffect(attachedMusicPlayer) {
         onDispose {
@@ -478,7 +537,7 @@ fun VerticalVideoPlayer(
     }
 
     fun requestAudioFocusIfNeeded() {
-        if (!soundEnabled || audioManager == null) return
+        if (!currentSoundEnabled || audioManager == null) return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
                 audioManager.requestAudioFocus(audioFocusRequest)
@@ -505,6 +564,14 @@ fun VerticalVideoPlayer(
         }
     }
 
+    // Reset manual pause whenever the user scrolls away so returning autoplays cleanly
+    LaunchedEffect(isActive) {
+        if (!isActive) {
+            paused = false
+            playbackProgress = 0f
+        }
+    }
+
     // Pause cleanly whenever the Activity leaves the foreground and resume only if still active
     DisposableEffect(lifecycleOwner, video.id) {
         val observer = LifecycleEventObserver { _, event ->
@@ -512,7 +579,9 @@ fun VerticalVideoPlayer(
                 Lifecycle.Event.ON_RESUME -> lifecycleResumed = true
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     lifecycleResumed = false
-                    runCatching { videoViewRef?.pause() }
+                    runCatching {
+                        if (activeMediaPlayer?.isPlaying == true) activeMediaPlayer?.pause()
+                    }
                     abandonAudioFocus()
                 }
                 else -> Unit
@@ -521,26 +590,47 @@ fun VerticalVideoPlayer(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching { videoViewRef?.stopPlayback() }
+            releaseActivePlayer()
             abandonAudioFocus()
         }
     }
 
-    // Stop playback and release audio focus immediately when swiped off-screen
-    LaunchedEffect(isActive, soundEnabled, paused, lifecycleResumed, hasAttachedMusic, safeAttachedAudioUrl) {
-        if (isActive && lifecycleResumed && !paused && soundEnabled && (playableUrl != null || hasAttachedMusic) && videoError == null) {
+    // Single authoritative playback & audio focus controller
+    LaunchedEffect(
+        activeMediaPlayer,
+        isActive,
+        isPrepared,
+        soundEnabled,
+        paused,
+        lifecycleResumed,
+        autoScrollEnabled,
+        canAutoAdvance,
+        videoError,
+        hasAttachedMusic,
+        safeAttachedAudioUrl,
+    ) {
+        val mp = activeMediaPlayer
+        val shouldPlay = isActive && lifecycleResumed && !paused && videoError == null
+        if (mp != null && isPrepared) {
+            val vol = if (soundEnabled) 1f else 0f
+            runCatching { mp.setVolume(vol, vol) }
+            runCatching { mp.isLooping = !(autoScrollEnabled && canAutoAdvance) }
+            if (shouldPlay) {
+                if (!mp.isPlaying) runCatching { mp.start() }
+            } else {
+                if (mp.isPlaying) runCatching { mp.pause() }
+            }
+        }
+
+        if (shouldPlay && soundEnabled && (playableUrl != null || hasAttachedMusic)) {
             requestAudioFocusIfNeeded()
         } else {
             abandonAudioFocus()
-            if (!isActive) {
-                runCatching { videoViewRef?.pause() }
-                playbackProgress = 0f
-            }
         }
 
         if (hasAttachedMusic) {
             try {
-                if (isActive && lifecycleResumed && !paused && soundEnabled) {
+                if (shouldPlay && soundEnabled) {
                     if (!attachedMusicStarted) {
                         attachedMusicStarted = true
                         attachedMusicPlayer.play(
@@ -574,30 +664,21 @@ fun VerticalVideoPlayer(
         }
     }
 
-    // Update looping behavior live whenever autoScrollEnabled or canAutoAdvance changes
-    LaunchedEffect(activeMediaPlayer, autoScrollEnabled, canAutoAdvance) {
-        activeMediaPlayer?.let { mp ->
-            runCatching { mp.isLooping = !(autoScrollEnabled && canAutoAdvance) }
-        }
-    }
-
     // Track real playback position for the Cinema Noir progress bar
-    LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, videoViewRef, videoError) {
+    LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, activeMediaPlayer, videoError) {
         while (isActive && isPrepared && !paused && lifecycleResumed && videoError == null) {
-            val view = videoViewRef
-            if (view != null) {
-                val pos = runCatching { view.currentPosition.toLong() }.getOrDefault(0L)
-                val dur = runCatching { view.duration.toLong() }.getOrDefault(0L)
+            val mp = activeMediaPlayer
+            if (mp != null) {
+                val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                val dur = runCatching { mp.duration.toLong() }.getOrDefault(0L)
                 playbackProgress = FeedAndSocialHelpers.computePlaybackProgress(pos, dur)
             }
             delay(250L)
         }
     }
 
-    DisposableEffect(videoViewRef) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-        }
+    LaunchedEffect(textureViewRef, videoWidth, videoHeight) {
+        applyVideoTransform(textureViewRef, videoWidth, videoHeight)
     }
 
     LaunchedEffect(isActive, video.id, playableUrl, paused, isLoading, isPrepared, videoError, lifecycleResumed) {
@@ -607,7 +688,7 @@ fun VerticalVideoPlayer(
                 VideoPlaybackTelemetry(
                     videoId = video.id,
                     caption = video.caption,
-                    videoUrl = video.videoUrl,
+                    videoUrl = rawVideoUrl,
                     urlValid = playableUrl != null,
                     isLoading = isLoading && videoError == null && playableUrl != null,
                     isPrepared = isPrepared,
@@ -647,59 +728,152 @@ fun VerticalVideoPlayer(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        // Subtle dark backdrop when video is active so fit-centered landscape frames stand out cleanly
+        if (!isPhoto && playableUrl != null && isActive && (isPrepared || hasFirstFrame) && videoError == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC09090A)),
+            )
+        }
         if (!isPhoto && playableUrl != null && isActive && videoError == null) {
-            androidx.compose.runtime.key(video.id, retryNonce) {
+            androidx.compose.runtime.key(video.id, playableUrl, retryNonce) {
                 AndroidView(
                     factory = { ctx ->
-                        VideoView(ctx).apply {
-                            videoViewRef = this
-                            isLoading = true
-                            isPrepared = false
-                            setVideoURI(Uri.parse(playableUrl))
-                            setOnPreparedListener { mp ->
-                                activeMediaPlayer = mp
-                                isPrepared = true
-                                isLoading = false
-                                mp.isLooping = !(autoScrollEnabled && canAutoAdvance)
-                                val vol = if (soundEnabled) 1f else 0f
-                                mp.setVolume(vol, vol)
-                                if (soundEnabled && lifecycleResumed && !paused) requestAudioFocusIfNeeded()
-                                if (lifecycleResumed && !paused) start()
+                        TextureView(ctx).apply {
+                            isOpaque = false
+                            textureViewRef = this
+                            val layoutListener = View.OnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                val tv = v as? TextureView
+                                applyVideoTransform(tv, videoWidth, videoHeight)
                             }
-                            setOnCompletionListener {
-                                playbackProgress = 1f
-                                if (autoScrollEnabled && canAutoAdvance && isActive) {
-                                    onVideoCompleted()
-                                }
-                            }
-                            setOnInfoListener { _, what, _ ->
-                                when (what) {
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_START -> isLoading = true
-                                    MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                                    MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isLoading = false
-                                }
-                                false
-                            }
-                            setOnErrorListener { _, what, extra ->
-                                isLoading = false
+                            addOnLayoutChangeListener(layoutListener)
+                            fun initPlayerForSurface(surfaceTexture: SurfaceTexture) {
+                                releaseActivePlayer()
+                                isLoading = true
                                 isPrepared = false
-                                videoError = "Playback error (code $what/$extra) — check connection or video URL."
-                                abandonAudioFocus()
-                                true
+                                hasFirstFrame = false
+                                val surface = Surface(surfaceTexture)
+                                activeSurface = surface
+                                val mp = MediaPlayer()
+                                activeMediaPlayer = mp
+                                runCatching {
+                                    mp.setAudioAttributes(
+                                        AudioAttributes.Builder()
+                                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                            .build()
+                                    )
+                                    mp.setSurface(surface)
+                                    mp.setDataSource(ctx, Uri.parse(playableUrl))
+                                    mp.setOnVideoSizeChangedListener { _, w, h ->
+                                        if (w > 0 && h > 0) {
+                                            videoWidth = w
+                                            videoHeight = h
+                                            applyVideoTransform(this, w, h)
+                                        }
+                                    }
+                                    mp.setOnPreparedListener { preparedMp ->
+                                        if (activeMediaPlayer !== preparedMp) return@setOnPreparedListener
+                                        val w = preparedMp.videoWidth
+                                        val h = preparedMp.videoHeight
+                                        if (w > 0 && h > 0) {
+                                            videoWidth = w
+                                            videoHeight = h
+                                            applyVideoTransform(this, w, h)
+                                        }
+                                        isPrepared = true
+                                        isLoading = false
+                                        val shouldLoop = !(currentAutoScrollEnabled && currentCanAutoAdvance)
+                                        preparedMp.isLooping = shouldLoop
+                                        val vol = if (currentSoundEnabled) 1f else 0f
+                                        preparedMp.setVolume(vol, vol)
+                                        if (currentIsActive && currentLifecycleResumed && !currentPaused) {
+                                            if (currentSoundEnabled) requestAudioFocusIfNeeded()
+                                            runCatching { preparedMp.start() }
+                                        }
+                                    }
+                                    mp.setOnCompletionListener { completedMp ->
+                                        if (activeMediaPlayer !== completedMp) return@setOnCompletionListener
+                                        playbackProgress = 1f
+                                        if (currentAutoScrollEnabled && currentCanAutoAdvance && currentIsActive) {
+                                            currentOnVideoCompleted()
+                                        } else if (currentIsActive && currentLifecycleResumed && !currentPaused) {
+                                            runCatching {
+                                                completedMp.seekTo(0)
+                                                completedMp.start()
+                                            }
+                                        }
+                                    }
+                                    mp.setOnInfoListener { infoMp, what, _ ->
+                                        if (activeMediaPlayer !== infoMp) return@setOnInfoListener false
+                                        when (what) {
+                                            MediaPlayer.MEDIA_INFO_BUFFERING_START -> isLoading = true
+                                            MediaPlayer.MEDIA_INFO_BUFFERING_END -> isLoading = false
+                                            MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                                                hasFirstFrame = true
+                                                isLoading = false
+                                            }
+                                        }
+                                        false
+                                    }
+                                    mp.setOnErrorListener { errorMp, what, extra ->
+                                        if (activeMediaPlayer !== errorMp) return@setOnErrorListener true
+                                        isLoading = false
+                                        isPrepared = false
+                                        hasFirstFrame = false
+                                        videoError = "Playback error (code $what/$extra) — check connection or video URL."
+                                        abandonAudioFocus()
+                                        true
+                                    }
+                                    mp.prepareAsync()
+                                }.onFailure { err ->
+                                    isLoading = false
+                                    isPrepared = false
+                                    hasFirstFrame = false
+                                    videoError = "Playback error: ${err.localizedMessage ?: "unable to open video URL."}"
+                                    releaseActivePlayer()
+                                    abandonAudioFocus()
+                                }
+                            }
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surfaceTexture: SurfaceTexture,
+                                    width: Int,
+                                    height: Int,
+                                ) {
+                                    initPlayerForSurface(surfaceTexture)
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    surfaceTexture: SurfaceTexture,
+                                    width: Int,
+                                    height: Int,
+                                ) {
+                                    applyVideoTransform(this@apply, videoWidth, videoHeight)
+                                }
+
+                                override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
+                                    removeOnLayoutChangeListener(layoutListener)
+                                    releaseActivePlayer()
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(surfaceTexture: SurfaceTexture) {
+                                    if (!hasFirstFrame && isPrepared) {
+                                        hasFirstFrame = true
+                                        isLoading = false
+                                    }
+                                }
+                            }
+                            if (isAvailable) {
+                                surfaceTexture?.let { initPlayerForSurface(it) }
                             }
                         }
                     },
                     update = { view ->
-                        activeMediaPlayer?.let { mp ->
-                            val vol = if (soundEnabled) 1f else 0f
-                            runCatching { mp.setVolume(vol, vol) }
-                            runCatching { mp.isLooping = !(autoScrollEnabled && canAutoAdvance) }
-                        }
-                        if (isActive && lifecycleResumed && isPrepared && !paused) {
-                            if (!view.isPlaying) runCatching { view.start() }
-                        } else if (isPrepared) {
-                            if (view.isPlaying) runCatching { view.pause() }
-                        }
+                        view.alpha = if (isPrepared || hasFirstFrame) 1f else 0f
+                        applyVideoTransform(view, videoWidth, videoHeight)
                     },
                     modifier = Modifier.fillMaxSize(),
                 )

@@ -11,9 +11,10 @@ import com.example.data.VideoRecord
  * Android DownloadManager downloads to the device Downloads directory.
  */
 object MediaDownloader {
-    const val SHARE_HOST = "indiatiktok.app"
+    const val SHARE_HOST = "namasudrakaruna91-oss.github.io"
     const val APP_SCHEME = "indiatiktok"
-    const val SHARE_BASE_URL = "https://$SHARE_HOST/watch?id="
+    const val SHARE_PATH = "/india-tiktok-app/watch.html"
+    const val SHARE_BASE_URL = "https://$SHARE_HOST$SHARE_PATH?v="
 
     fun buildShareUrl(videoId: String): String = "$SHARE_BASE_URL${Uri.encode(videoId.trim())}"
 
@@ -27,20 +28,28 @@ object MediaDownloader {
         if (uri == null) return null
         val scheme = uri.scheme?.lowercase().orEmpty()
         val host = uri.host?.lowercase().orEmpty()
-        val isOfficialHttps = scheme == "https" && (host == SHARE_HOST || host == "www.$SHARE_HOST") &&
-            (uri.path.orEmpty() == "/watch" || uri.path.orEmpty().startsWith("/watch/"))
+        val path = uri.path.orEmpty()
+        val isOfficialHttps = scheme == "https" &&
+            (host == SHARE_HOST || host == "www.$SHARE_HOST") &&
+            (path == SHARE_PATH ||
+                path == "/india-tiktok-app/watch" ||
+                path.startsWith("/india-tiktok-app/watch/") ||
+                path == "/watch" ||
+                path.startsWith("/watch/"))
         val isCustomScheme = scheme == APP_SCHEME && host == "watch"
         if (!isOfficialHttps && !isCustomScheme) return null
 
-        val queryId = uri.getQueryParameter("id")?.trim()
+        val queryId = uri.getQueryParameter("v")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: uri.getQueryParameter("id")?.trim()?.takeIf { it.isNotEmpty() }
         val pathSegmentId = uri.pathSegments.let { segments ->
             when {
+                isOfficialHttps && segments.size >= 3 && segments[0] == "india-tiktok-app" && segments[1] == "watch" -> segments[2].trim()
                 isOfficialHttps && segments.size >= 2 && segments[0] == "watch" -> segments[1].trim()
                 isCustomScheme && segments.size >= 1 -> segments[0].trim()
                 else -> null
             }
         }
-        val raw = queryId?.takeIf { it.isNotEmpty() } ?: pathSegmentId?.takeIf { it.isNotEmpty() } ?: return null
+        val raw = queryId ?: pathSegmentId?.takeIf { it.isNotEmpty() } ?: return null
         if (raw.length > 128) return null
         return raw.takeIf { it.matches(Regex("^[a-zA-Z0-9_\\-\\s]+$")) }?.trim()
     }

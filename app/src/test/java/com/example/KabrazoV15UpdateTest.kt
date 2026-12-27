@@ -242,10 +242,10 @@ class KabrazoV15UpdateTest {
         assertTrue(stringsXml.contains("<string name=\"app_name\">KABRAZO</string>"))
         assertFalse(stringsXml.contains("India TikTok", ignoreCase = true))
 
-        // 2. SEO files exist and reference KABRAZO + existing URL (no invented domain)
+        // 2. SEO files exist and reference KABRAZO + hosted watch page (fake indiatiktok.app removed)
         val watchHtml = File(root, "docs/watch_fallback.html").readText()
         assertTrue(watchHtml.contains("<title>KABRAZO — Short Video Platform</title>"))
-        assertTrue(watchHtml.contains("rel=\"canonical\" href=\"https://indiatiktok.app/watch\""))
+        assertTrue(watchHtml.contains("rel=\"canonical\" href=\"https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html\""))
         assertTrue(watchHtml.contains("application/ld+json"))
         assertTrue(watchHtml.contains("\"@type\": \"WebSite\""))
         assertTrue(File(root, "docs/robots.txt").exists())
@@ -257,7 +257,7 @@ class KabrazoV15UpdateTest {
         assertFalse(shareMsg.contains("INDIA TIKTOK", ignoreCase = true))
         val downloaderKt = File(root, "app/src/main/java/com/example/ui/util/MediaDownloader.kt").readText()
         assertTrue(downloaderKt.contains("kabrazo_\${safeName}"))
-        assertEquals("https://indiatiktok.app/watch?id=vid1", MediaDownloader.buildShareUrl("vid1"))
+        assertEquals("https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=vid1", MediaDownloader.buildShareUrl("vid1"))
 
         // 4. ProfileScreen displays visible v18 badge & persisted crash log card; UploadVideoScreen disables native duration read
         val socialKt = File(root, "app/src/main/java/com/example/ui/screens/SocialScreens.kt").readText()
@@ -868,5 +868,75 @@ class KabrazoV15UpdateTest {
         assertTrue(successIdx > 0)
         val precedingWindow = vmKt.substring((successIdx - 200).coerceAtLeast(0), successIdx)
         assertTrue(precedingWindow.contains("refreshProfileVideos()"))
+    }
+
+    @Test
+    fun `video scaling preserves aspect ratio without stretching, autoplay and autoscroll use live state, and fake domain is removed`() {
+        // Portrait 9:16 video on 1080x2400 portrait phone -> fills full screen (center-crop) with exact 9:16 aspect
+        val portraitOnPhone = com.example.ui.util.FeedAndSocialHelpers.computeVideoScale(1080f, 2400f, 1080f, 1920f)
+        assertTrue(portraitOnPhone.useCenterCrop)
+        assertEquals(9f / 16f, (1080f * portraitOnPhone.scaleX) / (2400f * portraitOnPhone.scaleY), 0.005f)
+        assertTrue(1080f * portraitOnPhone.scaleX >= 1079f && 2400f * portraitOnPhone.scaleY >= 2399f)
+
+        // Tall 9:21 portrait video on 1080x2400 phone -> fills full screen with exact 9:21 aspect
+        val tallOnPhone = com.example.ui.util.FeedAndSocialHelpers.computeVideoScale(1080f, 2400f, 900f, 2100f)
+        assertTrue(tallOnPhone.useCenterCrop)
+        assertEquals(9f / 21f, (1080f * tallOnPhone.scaleX) / (2400f * tallOnPhone.scaleY), 0.005f)
+
+        // Landscape 16:9 video on 1080x2400 portrait phone -> center-fit (no extreme zoom, no stretching)
+        val landscapeOnPhone = com.example.ui.util.FeedAndSocialHelpers.computeVideoScale(1080f, 2400f, 1920f, 1080f)
+        assertFalse(landscapeOnPhone.useCenterCrop)
+        assertEquals(16f / 9f, (1080f * landscapeOnPhone.scaleX) / (2400f * landscapeOnPhone.scaleY), 0.005f)
+        assertTrue(1080f * landscapeOnPhone.scaleX <= 1081f && 2400f * landscapeOnPhone.scaleY <= 2401f)
+
+        // Landscape 16:9 video on 1920x1200 tablet -> fills full screen (center-crop) with exact 16:9 aspect
+        val landscapeOnTablet = com.example.ui.util.FeedAndSocialHelpers.computeVideoScale(1920f, 1200f, 1920f, 1080f)
+        assertTrue(landscapeOnTablet.useCenterCrop)
+        assertEquals(16f / 9f, (1920f * landscapeOnTablet.scaleX) / (1200f * landscapeOnTablet.scaleY), 0.005f)
+
+        // Square 1:1 video on 1080x2400 phone -> center-fit with exact 1:1 aspect
+        val squareOnPhone = com.example.ui.util.FeedAndSocialHelpers.computeVideoScale(1080f, 2400f, 1080f, 1080f)
+        assertFalse(squareOnPhone.useCenterCrop)
+        assertEquals(1f, (1080f * squareOnPhone.scaleX) / (2400f * squareOnPhone.scaleY), 0.005f)
+
+        // Verify source files for all 3 fixes
+        val root = File(System.getProperty("user.dir") ?: ".").let { cwd ->
+            if (File(cwd, "src/main").exists()) cwd.parentFile ?: cwd else cwd
+        }
+        val videoComp = File(root, "app/src/main/java/com/example/ui/components/VideoComponents.kt").readText()
+        assertTrue(videoComp.contains("TextureView(ctx)"))
+        assertFalse(videoComp.contains("VideoView(ctx)"))
+        assertTrue(videoComp.contains("computeVideoScale("))
+        assertTrue(videoComp.contains("rememberUpdatedState(autoScrollEnabled)"))
+        assertTrue(videoComp.contains("rememberUpdatedState(onVideoCompleted)"))
+        assertTrue(videoComp.contains("video.videoUrl.ifBlank { video.secure_url }"))
+
+        val feedScreens = File(root, "app/src/main/java/com/example/ui/screens/FeedScreens.kt").readText()
+        assertTrue(feedScreens.contains("rememberUpdatedState(autoScrollEnabled)"))
+        assertTrue(feedScreens.contains("pagerState.animateScrollToPage(nextPage)"))
+
+        // Verify fake indiatiktok.app domain is gone from app/src/main, docs, and web
+        val checkDirs = listOf(File(root, "app/src/main"), File(root, "docs"), File(root, "web"))
+        val fakeDomainHits = mutableListOf<String>()
+        checkDirs.forEach { dir ->
+            dir.walkTopDown()
+                .filter { it.isFile && it.extension in setOf("kt", "xml", "html", "js", "txt", "json") }
+                .forEach { f ->
+                    val content = f.readText()
+                    if (content.contains("indiatiktok.app") || content.contains("gen-lang-client-0412344879.web.app")) {
+                        fakeDomainHits.add(f.relativeTo(root).path)
+                    }
+                }
+        }
+        assertTrue("Old share domain still present in: $fakeDomainHits", fakeDomainHits.isEmpty())
+
+        // Verify web/watch.html exists with video player + Download KABRAZO APK button and SW precache
+        val watchPage = File(root, "web/watch.html").readText()
+        assertTrue(watchPage.contains("<video id=\"shared-video\""))
+        assertTrue(watchPage.contains("Download KABRAZO APK"))
+        assertTrue(watchPage.contains("./downloads/kabrazo.apk"))
+        assertTrue(File(root, "web/sw.js").readText().contains("\"./watch.html\""))
+        val rules = File(root, "firestore.rules").readText()
+        assertTrue(rules.contains("allow get: if isValidId(videoId) && (existing().status == 'approved'"))
     }
 }

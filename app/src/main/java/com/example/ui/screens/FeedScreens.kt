@@ -68,6 +68,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +164,10 @@ fun VerticalFeedScreen(
         }
     }
 
+    val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
+    val currentSafeVideos by rememberUpdatedState(safeVideos)
+    val currentHasMorePages by rememberUpdatedState(hasMorePages)
+
     var commentVideo by remember { mutableStateOf<VideoRecord?>(null) }
     var shareVideo by remember { mutableStateOf<VideoRecord?>(null) }
     var reportVideo by remember { mutableStateOf<VideoRecord?>(null) }
@@ -209,17 +214,19 @@ fun VerticalFeedScreen(
                     vm.toggleAutoScroll()
                 },
                 onVideoCompleted = {
+                    val liveVideos = currentSafeVideos
+                    val liveHasMore = currentHasMorePages
                     val nextPage = FeedAndSocialHelpers.nextAutoScrollIndex(
-                        autoScrollEnabled = autoScrollEnabled,
+                        autoScrollEnabled = currentAutoScrollEnabled,
                         currentIndex = page,
-                        totalCount = safeVideos.size,
+                        totalCount = liveVideos.size,
                     )
                     if (nextPage != null && pagerState.currentPage == page) {
                         scope.launch {
-                            if (nextPage >= safeVideos.size - 2 && hasMorePages) onLoadMore()
+                            if (nextPage >= liveVideos.size - 2 && liveHasMore) onLoadMore()
                             pagerState.animateScrollToPage(nextPage)
                         }
-                    } else if (hasMorePages) {
+                    } else if (liveHasMore && currentAutoScrollEnabled) {
                         onLoadMore()
                     }
                 },

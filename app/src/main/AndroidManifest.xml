@@ -40,19 +40,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Android App Link: opens shared https://indiatiktok.app/watch?id=... links inside KABRAZO -->
+            <!-- Android App Link: opens shared https://namasudrakaruna91-oss.github.io/india-tiktok-app/watch.html?v=... links inside KABRAZO -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
-                    android:host="indiatiktok.app"
-                    android:pathPrefix="/watch" />
-                <data
-                    android:scheme="https"
-                    android:host="www.indiatiktok.app"
-                    android:pathPrefix="/watch" />
+                    android:host="namasudrakaruna91-oss.github.io"
+                    android:pathPrefix="/india-tiktok-app/watch" />
             </intent-filter>
             <!-- Custom app scheme fallback: works on Android even before assetlinks.json domain verification -->
             <intent-filter>
