@@ -166,25 +166,39 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish KABRAZO.apk to GitHub Release (latest)
+      - name: Publish KABRAZO.apk to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
+          TAG="v1.0.${RUN_NUMBER}"
           APK_PATH="$RUNNER_TEMP/KABRAZO.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_PATH"
-          RELEASE_NOTES="Latest KABRAZO Android APK built from ${GITHUB_SHA::7} on $(date -u +'%Y-%m-%d %H:%M UTC')."
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest "$APK_PATH" --clobber
-            gh release edit latest \
-              --title "KABRAZO Latest APK" \
+          RELEASE_TITLE="KABRAZO ${TAG}"
+          RELEASE_NOTES="KABRAZO Android APK (${TAG}) built from ${GITHUB_SHA::7} on $(date -u +'%Y-%m-%d %H:%M UTC')."
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" \
               --latest \
               --notes "$RELEASE_NOTES"
           else
-            gh release create latest "$APK_PATH" \
-              --title "KABRAZO Latest APK" \
+            gh release create "$TAG" "$APK_PATH" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TITLE" \
               --latest \
               --target "$GITHUB_SHA" \
               --notes "$RELEASE_NOTES"
           fi
-          echo "Direct APK URL: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/KABRAZO.apk"
+
+          PUBLIC_URL="https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/KABRAZO.apk"
+          echo "Published release: ${TAG}"
+          echo "Public APK download URL: ${PUBLIC_URL}"
+          {
+            echo "### KABRAZO Public APK Download"
+            echo "- Release tag: \`${TAG}\`"
+            echo "- Direct APK link: ${PUBLIC_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
