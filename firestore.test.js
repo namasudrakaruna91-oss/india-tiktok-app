@@ -126,24 +126,41 @@ test("Verified Owner can manage FeatureFlags and write ControlAuditLog", async (
   );
 });
 
-test("New videos must start pending; only approved videos are listable by others", async () => {
+test("Normal user uploads auto-approve immediately; approved & legacy pending are listable; Owner can hide/delete", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID, { email: OWNER_EMAIL, email_verified: true }).firestore();
   const now = new Date(Date.now() - 1000);
 
+  // Normal user CANNOT create already hidden/removed/rejected video
   await assertFails(
-    aliceDb.collection("Videos").doc("vid_bad").set({
+    aliceDb.collection("Videos").doc("vid_bad_hidden").set({
       userId: ALICE_UID,
       creatorUsername: "alice_star",
-      caption: "Self approved hack",
+      caption: "Invalid status hack",
       languageCode: "en-IN",
       category: "Music",
+      status: "hidden",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Normal user uploads with status: approved (auto-approved immediately)
+  await assertSucceeds(
+    aliceDb.collection("Videos").doc("vid_auto_1").set({
+      userId: ALICE_UID,
+      creatorUsername: "alice_star",
+      caption: "Auto-approved Mumbai reel",
+      languageCode: "en-IN",
+      category: "Dance",
       status: "approved",
       createdAt: now,
       updatedAt: now,
     })
   );
 
+  // Legacy pending video uploaded earlier
   await assertSucceeds(
     aliceDb.collection("Videos").doc("vid_1").set({
       userId: ALICE_UID,
@@ -157,9 +174,33 @@ test("New videos must start pending; only approved videos are listable by others
     })
   );
 
-  await assertFails(bobDb.collection("Videos").doc("vid_1").get());
+  // Bob (another normal user) sees BOTH immediately without Owner approval
+  await assertSucceeds(bobDb.collection("Videos").doc("vid_auto_1").get());
+  await assertSucceeds(bobDb.collection("Videos").doc("vid_1").get());
   await assertSucceeds(
-    bobDb.collection("Videos").where("status", "==", "approved").get()
+    bobDb.collection("Videos").where("status", "in", ["approved", "pending"]).get()
+  );
+
+  // Bob CANNOT change Alice's video status
+  await assertFails(
+    bobDb.collection("Videos").doc("vid_auto_1").update({
+      status: "removed",
+      updatedAt: now,
+    })
+  );
+
+  // Owner hides the auto-approved video; Bob can no longer read it
+  await assertSucceeds(
+    ownerDb.collection("Videos").doc("vid_auto_1").update({
+      status: "hidden",
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("Videos").doc("vid_auto_1").get());
+
+  // Owner restores it or deletes it
+  await assertSucceeds(
+    ownerDb.collection("Videos").doc("vid_auto_1").delete()
   );
 });
 

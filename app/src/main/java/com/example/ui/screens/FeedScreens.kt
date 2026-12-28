@@ -215,7 +215,7 @@ fun VerticalFeedScreen(
                         color = NoirTextPrimary,
                     )
                     Text(
-                        text = "Real videos uploaded by creators will appear here once approved.",
+                        text = "Real videos uploaded by creators will appear here immediately.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = NoirTextSecondary,
                     )
@@ -1875,7 +1875,7 @@ fun WatchVideoScreen(
                     )
                     Text("Video Unavailable", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
                     Text(
-                        "The shared video ID ($videoId) could not be found, is still pending Owner approval, or has been removed.",
+                        "The shared video ID ($videoId) could not be found or has been removed.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = NoirTextSecondary,
                     )

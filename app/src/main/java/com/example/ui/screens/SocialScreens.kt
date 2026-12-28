@@ -1056,7 +1056,7 @@ fun UploadVideoScreen(
         item {
             IndiaTikTokLogoHeader(
                 title = "Upload $mediaLabel",
-                subtitle = "All new uploads start with status: pending. Only Owner-approved items appear in public feeds.",
+                subtitle = "All new uploads are auto-approved and go live on Home immediately for everyone.",
                 logoSize = IndiaTikTokLogoSize.MEDIUM,
             )
         }
@@ -1311,7 +1311,7 @@ fun UploadVideoScreen(
                         color = WarningAmber,
                     )
                     Text(
-                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads start with status: pending in Cloud Firestore.",
+                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads go live on Home immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )
@@ -1665,8 +1665,8 @@ fun UploadVideoScreen(
                                 when {
                                     st.copyrightFlagged -> "${st.copyrightMessage.ifBlank { "This video matches an earlier video by another creator and is NOT public." }} You can send an appeal from Profile -> Copyright."
                                     else -> "ID: ${st.videoId}. ${st.storageNote.ifBlank {
-                                        if (st.storageSynced && isAutoApproved) "Your Owner upload was auto-approved and is live on Home immediately."
-                                        else if (st.storageSynced) "It is visible in your Profile right away and will appear publicly once approved by the Owner."
+                                        if (st.storageSynced && isAutoApproved) "Your upload is auto-approved and live on Home for everyone right away."
+                                        else if (st.storageSynced) "Your upload is saved and visible on your Profile and Home right away."
                                         else "Cloud upload did not complete. Your file is NOT synced across devices yet."
                                     }}"
                                 },
@@ -1850,8 +1850,7 @@ fun UploadVideoScreen(
                         isCompressing -> "Compressing video…"
                         isUploading && pctLabel != null -> "Uploading $mediaLabel… $pctLabel"
                         isUploading -> "Uploading $mediaLabel…"
-                        vm.isVerifiedOwner -> "Submit $mediaLabel (Auto-Approve)"
-                        else -> "Submit $mediaLabel (Status: pending)"
+                        else -> "Upload & Post $mediaLabel"
                     }
                 )
             }

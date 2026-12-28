@@ -951,6 +951,14 @@ class AppViewModel(
             )
             repository.fetchMyLikesFromServer(currentUserId)
                 .onSuccess { _serverLikedVideoIds.value = it }
+            if (isVerifiedOwner) {
+                repository.autoApprovePendingVideos()
+                    .onSuccess { count ->
+                        if (count > 0) {
+                            showToast("Auto-approved $count old pending video${if (count == 1) "" else "s"} — now live on Home.")
+                        }
+                    }
+            }
         }
     }
 
@@ -1163,10 +1171,10 @@ class AppViewModel(
     fun toggleSave(videoId: String) {
         if (videoId.isBlank() || !inFlightSaves.add(videoId)) return
         val saved = videoId in savedVideoIds.value
-        val isApproved = feedVideos.value.any { it.id == videoId && it.status == "approved" }
+        val isLive = feedVideos.value.any { it.id == videoId && it.status.trim().lowercase() in FeedAndSocialHelpers.LIVE_FEED_STATUSES }
         viewModelScope.launch {
             try {
-                val res = repository.toggleSave(videoId, saved, updateCounter = isApproved)
+                val res = repository.toggleSave(videoId, saved, updateCounter = isLive)
                 if (res.isSuccess) showToast(if (saved) "Removed from Saved" else "Saved privately")
                 else showToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to update save")
             } finally {
@@ -1314,7 +1322,7 @@ class AppViewModel(
         if (videoId.isEmpty() || !viewedVideoIdsThisSession.add(videoId)) return
         val baseline = video.viewsCount.coerceAtLeast(0L)
         _viewedBaselineCounts.value = _viewedBaselineCounts.value + (videoId to baseline)
-        if (videoId.startsWith("preview_") || video.status != "approved") return
+        if (videoId.startsWith("preview_") || video.status.trim().lowercase() !in FeedAndSocialHelpers.LIVE_FEED_STATUSES) return
         viewModelScope.launch {
             val res = repository.incrementViewCount(videoId)
             if (res.isFailure) {
@@ -1602,8 +1610,8 @@ class AppViewModel(
                     )
                     val statusText = when {
                         outcome.copyrightFlagged -> "Copyright Claim - Under Review · ID: ${outcome.videoId}"
-                        outcome.storageSynced && isAutoApproved -> "Upload successful · APPROVED & live on Home · ID: ${outcome.videoId}"
-                        outcome.storageSynced -> "Upload successful · pending Owner approval · ID: ${outcome.videoId}"
+                        outcome.storageSynced && isAutoApproved -> "Upload successful · LIVE on Home · ID: ${outcome.videoId}"
+                        outcome.storageSynced -> "Upload successful · visible in your Profile & Home · ID: ${outcome.videoId}"
                         else -> "Saved metadata only — NOT uploaded to cloud (${outcome.status}) · ID: ${outcome.videoId}"
                     }
                     _videoTelemetry.value = _videoTelemetry.value.copy(
@@ -1613,8 +1621,8 @@ class AppViewModel(
                     showToast(
                         when {
                             outcome.copyrightFlagged -> "Copyright Claim - Under Review. Video is NOT public."
-                            outcome.storageSynced && isAutoApproved -> "Uploaded & live on Home"
-                            outcome.storageSynced -> "Upload successful · visible in your Profile"
+                            outcome.storageSynced && isAutoApproved -> "Uploaded & live on Home!"
+                            outcome.storageSynced -> "Uploaded! Visible in your Profile & Home."
                             else -> "Saved metadata only — NOT uploaded to cloud."
                         }
                     )
@@ -2090,6 +2098,25 @@ class AppViewModel(
         }
     }
 
+    fun approveAllPendingVideos() {
+        if (!isVerifiedOwner) {
+            showToast("Owner authorization required.")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.autoApprovePendingVideos()
+            if (res.isSuccess) {
+                val count = res.getOrNull() ?: 0
+                showToast(
+                    if (count > 0) "Approved $count pending video${if (count == 1) "" else "s"} — live on Home."
+                    else "No pending videos left."
+                )
+            } else {
+                showToast(res.exceptionOrNull()?.localizedMessage ?: "Auto-approve failed")
+            }
+        }
+    }
+
     fun deleteVideoPermanently(video: VideoRecord) {
         if (!isVerifiedOwner) {
             showToast("Only the authorized Owner can permanently delete a video.")
@@ -2097,7 +2124,12 @@ class AppViewModel(
         }
         viewModelScope.launch {
             val res = repository.deleteVideoAsOwner(video.id, video.caption)
-            showToast(if (res.isSuccess) "Video permanently deleted & logged" else res.exceptionOrNull()?.localizedMessage ?: "Delete failed")
+            if (res.isSuccess) {
+                _recentlyUploadedVideos.value = _recentlyUploadedVideos.value.filterNot { it.id == video.id }
+                _serverEngagementCounts.value = _serverEngagementCounts.value - video.id
+                refreshProfileVideos()
+            }
+            showToast(if (res.isSuccess) "Video permanently deleted & removed from Home" else res.exceptionOrNull()?.localizedMessage ?: "Delete failed")
         }
     }
 

@@ -126,7 +126,7 @@ service cloud.firestore {
         && data.languageCode is string && data.languageCode.size() <= 16
         && data.category is string && data.category.size() <= 40
         && (!('hashtags' in data) || (data.hashtags is list && data.hashtags.size() <= 15 && (data.hashtags.size() == 0 || data.hashtags[0] is string)))
-        && data.status in ['draft', 'pending', 'approved', 'rejected', 'removed']
+        && data.status in ['draft', 'pending', 'approved', 'rejected', 'removed', 'hidden']
         && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
         && (!('downloadAllowed' in data) || data.downloadAllowed is bool)
         && (!('durationSec' in data) || data.durationSec is int)
@@ -604,15 +604,15 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // --- 3. Videos (Pending on Create; Only Approved Publicly Listable) ---
+    // --- 3. Videos (Auto-Approved on Create; Approved & Legacy Pending Listable; Owner Can Hide/Remove/Delete) ---
     match /Videos/{videoId} {
-      allow get: if isValidId(videoId) && (existing().status == 'approved' || (isSignedIn() && (existing().userId == request.auth.uid || isOwnerOrAdmin())));
-      allow list: if isSignedIn() && (existing().status == 'approved' || existing().userId == request.auth.uid || isOwnerOrAdmin());
+      allow get: if isValidId(videoId) && (existing().status in ['approved', 'pending'] || (isSignedIn() && (existing().userId == request.auth.uid || isOwnerOrAdmin())));
+      allow list: if isSignedIn() && (existing().status in ['approved', 'pending'] || existing().userId == request.auth.uid || isOwnerOrAdmin());
       allow create: if isValidId(videoId) && isSignedIn()
         && isValidVideo(incoming())
         && incoming().userId == request.auth.uid
         && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 180))
-        && (incoming().status in ['draft', 'pending'] || isOwnerAccount())
+        && (incoming().status in ['approved', 'draft', 'pending'] || isOwnerAccount())
         && incoming().keys().hasAll(['userId', 'creatorUsername', 'caption', 'languageCode', 'category', 'status', 'createdAt', 'updatedAt'])
         && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'secure_url', 'public_id', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'musicClipStartSec', 'musicClipDurationSec', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(videoId) && isSignedIn() && isValidVideo(incoming())
@@ -623,7 +623,7 @@ service cloud.firestore {
           || (existing().userId == request.auth.uid
             && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'languageCode', 'category', 'hashtags', 'downloadAllowed', 'thumbnailUrl', 'updatedAt']))
-          || (existing().status == 'approved'
+          || (existing().status in ['approved', 'pending']
             && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'updatedAt'])
             && isStepDelta(incoming().likesCount, 'likesCount' in existing() ? existing().likesCount : 0)
             && isStepDelta(incoming().commentsCount, 'commentsCount' in existing() ? existing().commentsCount : 0)

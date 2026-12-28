@@ -644,13 +644,15 @@ object DevDiagnosticsRunner {
                 )
             }
             "explore" -> {
-                val allApproved = vm.feedVideos.value.all { it.status == "approved" }
-                val ok = allApproved && SeedCatalog.categories.size == 10
+                val allLive = vm.feedVideos.value.all {
+                    it.status.trim().lowercase() in com.example.ui.util.FeedAndSocialHelpers.LIVE_FEED_STATUSES
+                }
+                val ok = allLive && SeedCatalog.categories.size == 10
                 item.copy(
                     status = if (ok) DevCheckStatus.GREEN else DevCheckStatus.RED,
-                    issue = if (ok) "All ${vm.feedVideos.value.size} feed items strictly approved; ${SeedCatalog.categories.size} categories ready." else "Unapproved item leaked or category count mismatch.",
-                    rootCause = if (ok) "—" else "Feed approval filter error.",
-                    lastResult = if (ok) "PASS @ $ts (100% approved)" else "FAIL @ $ts",
+                    issue = if (ok) "All ${vm.feedVideos.value.size} feed items are live; ${SeedCatalog.categories.size} categories ready." else "Hidden/removed item leaked or category count mismatch.",
+                    rootCause = if (ok) "—" else "Feed visibility filter error.",
+                    lastResult = if (ok) "PASS @ $ts (100% live)" else "FAIL @ $ts",
                 )
             }
             "database_connection" -> {

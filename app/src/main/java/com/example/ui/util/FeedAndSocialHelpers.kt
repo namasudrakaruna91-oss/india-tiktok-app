@@ -165,9 +165,22 @@ object FeedAndSocialHelpers {
         }
     }
 
+    val LIVE_FEED_STATUSES: Set<String> = setOf("approved", "pending")
+    val HIDDEN_FEED_STATUSES: Set<String> = setOf("removed", "rejected", "hidden")
+
+    fun isVideoVisibleOnHomeFeed(
+        video: VideoRecord,
+        flaggedAdultIds: Set<String> = emptySet(),
+    ): Boolean {
+        val status = video.status.trim().lowercase()
+        if (status !in LIVE_FEED_STATUSES) return false
+        return AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(video, flaggedAdultIds)
+    }
+
     /**
-     * Merges approved discovery videos with the current user's own uploaded videos (pending/draft/approved),
-     * excluding removed/rejected items and keeping the newest videos first without duplicates.
+     * Merges public uploaded videos (auto-approved and legacy pending items awaiting migration)
+     * with the current user's own uploaded videos, strictly excluding removed/rejected/hidden/draft
+     * items and keeping the newest videos first without duplicates.
      */
     fun mergeForYouFeed(
         approvedVideos: List<VideoRecord>,
@@ -175,9 +188,8 @@ object FeedAndSocialHelpers {
         currentUserId: String,
         flaggedAdultIds: Set<String> = emptySet(),
     ): List<VideoRecord> {
-        val approvedOnly = approvedVideos.filter { video ->
-            video.status.trim().equals("approved", ignoreCase = true) &&
-                AppSafetyAndLanguageHelper.isVideoSafeForDiscovery(video, flaggedAdultIds)
+        val publicVisible = approvedVideos.filter { video ->
+            isVideoVisibleOnHomeFeed(video, flaggedAdultIds)
         }
         val cleanUid = currentUserId.trim()
         val ownVisible = if (cleanUid.isEmpty()) {
@@ -186,13 +198,21 @@ object FeedAndSocialHelpers {
             myVideos.filter { video ->
                 val isOwn = video.userId.trim() == cleanUid || video.userId.isBlank()
                 val status = video.status.trim().lowercase()
-                val notHidden = status != "removed" && status != "rejected"
+                val notHidden = status !in HIDDEN_FEED_STATUSES
                 isOwn && notHidden && video.copyrightStatus != "blocked"
             }
         }
-        // Prefer approved records when both lists contain the same ID; keep all unique IDs.
+        // Prefer approved records whenever both lists contain the same ID; keep all unique IDs.
         val byId = LinkedHashMap<String, VideoRecord>()
-        approvedOnly.forEach { v -> if (v.id.isNotBlank()) byId[v.id] = v }
+        publicVisible.forEach { v ->
+            if (v.id.isNotBlank()) {
+                val existing = byId[v.id]
+                val incomingApproved = v.status.trim().equals("approved", ignoreCase = true)
+                if (existing == null || incomingApproved) {
+                    byId[v.id] = v
+                }
+            }
+        }
         ownVisible.forEach { v ->
             if (v.id.isNotBlank() && !byId.containsKey(v.id)) {
                 byId[v.id] = v
@@ -229,7 +249,7 @@ object FeedAndSocialHelpers {
 
     /**
      * Sorts moderation queue items with pending uploads first, followed by approved, draft,
-     * rejected, and removed items (newest first within each group).
+     * rejected, hidden, and removed items (newest first within each group).
      */
     fun sortModerationVideosPendingFirst(videos: List<VideoRecord>): List<VideoRecord> {
         fun priority(status: String): Int = when (status.trim().lowercase()) {
@@ -237,8 +257,9 @@ object FeedAndSocialHelpers {
             "approved" -> 1
             "draft" -> 2
             "rejected" -> 3
-            "removed" -> 4
-            else -> 5
+            "hidden" -> 4
+            "removed" -> 5
+            else -> 6
         }
         return videos.sortedWith(
             compareBy<VideoRecord> { priority(it.status) }

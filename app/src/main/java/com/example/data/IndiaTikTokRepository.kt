@@ -22,12 +22,15 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -183,39 +186,70 @@ class IndiaTikTokRepository(
         Log.w("KabrazoFeed", "Fallback VideoRecord parse failed for ${doc.id}: ${err.message}")
     }.getOrNull()
 
-    fun observeApprovedVideos(): Flow<List<VideoRecord>> =
-        db.collection("Videos")
-            .whereEqualTo("status", "approved")
-            .snapshots()
-            .map { snap ->
-                val parsed = ArrayList<VideoRecord>(snap.documents.size)
-                var fallbackCount = 0
-                var skippedCount = 0
-                snap.documents.forEach { doc ->
-                    val primary = runCatching {
-                        doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    }.onFailure { err ->
-                        Log.w("KabrazoFeed", "Primary parse failed for ${doc.id}: ${err.message}")
-                    }.getOrNull()
-                    if (primary != null) {
-                        parsed.add(normalizeVideoCounts(primary, doc))
-                    } else {
-                        val fallback = parseVideoFallback(doc)
-                        if (fallback != null) {
-                            fallbackCount++
-                            parsed.add(fallback)
-                        } else {
-                            skippedCount++
-                            Log.w("KabrazoFeed", "Skipped approved Video doc ${doc.id} (status=${doc.get("status")})")
-                        }
-                    }
+    private fun parseFeedSnapshot(snap: QuerySnapshot, queryLabel: String): List<VideoRecord> {
+        val parsed = ArrayList<VideoRecord>(snap.documents.size)
+        var fallbackCount = 0
+        var skippedCount = 0
+        snap.documents.forEach { doc ->
+            val primary = runCatching {
+                doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }.onFailure { err ->
+                Log.w("KabrazoFeed", "Primary parse failed for ${doc.id}: ${err.message}")
+            }.getOrNull()
+            if (primary != null) {
+                parsed.add(normalizeVideoCounts(primary, doc))
+            } else {
+                val fallback = parseVideoFallback(doc, allowNonApproved = true)
+                if (fallback != null) {
+                    fallbackCount++
+                    parsed.add(fallback)
+                } else {
+                    skippedCount++
+                    Log.w("KabrazoFeed", "Skipped $queryLabel Video doc ${doc.id} (status=${doc.get("status")})")
                 }
-                Log.d(
-                    "KabrazoFeed",
-                    "Firestore approved query: raw=${snap.documents.size}, parsed=${parsed.size}, fallback=$fallbackCount, skipped=$skippedCount",
-                )
-                parsed
             }
+        }
+        Log.d(
+            "KabrazoFeed",
+            "Firestore $queryLabel query: raw=${snap.documents.size}, parsed=${parsed.size}, fallback=$fallbackCount, skipped=$skippedCount",
+        )
+        return parsed
+    }
+
+    fun observeApprovedVideos(): Flow<List<VideoRecord>> = callbackFlow {
+        var fallbackReg: ListenerRegistration? = null
+        val primaryReg = db.collection("Videos")
+            .whereIn("status", listOf("approved", "pending"))
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    if (isPermissionDeniedError(err) && fallbackReg == null) {
+                        Log.w(
+                            "KabrazoFeed",
+                            "Home query (approved+pending) denied by deployed rules; falling back to approved-only until rules are published.",
+                        )
+                        fallbackReg = db.collection("Videos")
+                            .whereEqualTo("status", "approved")
+                            .addSnapshotListener { fbSnap, fbErr ->
+                                if (fbErr != null) {
+                                    close(fbErr)
+                                } else if (fbSnap != null) {
+                                    trySend(parseFeedSnapshot(fbSnap, "approved_fallback"))
+                                }
+                            }
+                    } else {
+                        close(err)
+                    }
+                    return@addSnapshotListener
+                }
+                if (snap != null) {
+                    trySend(parseFeedSnapshot(snap, "home_live"))
+                }
+            }
+        awaitClose {
+            primaryReg.remove()
+            fallbackReg?.remove()
+        }
+    }
 
     fun observeMyVideos(uid: String): Flow<List<VideoRecord>> =
         db.collection("Videos")
@@ -238,7 +272,7 @@ class IndiaTikTokRepository(
 
     fun observeAllVideosForModeration(): Flow<List<VideoRecord>> =
         db.collection("Videos")
-            .whereIn("status", listOf("pending", "approved", "rejected", "removed", "draft"))
+            .whereIn("status", listOf("pending", "approved", "rejected", "removed", "hidden", "draft"))
             .snapshots()
             .map { snap ->
                 val parsed = ArrayList<VideoRecord>(snap.documents.size)
@@ -835,7 +869,7 @@ class IndiaTikTokRepository(
             reportProgress(1f, "Step 5: Saving video details to Cloud Firestore…", 0L, 0L)
             val effectiveDuration = durationSec.coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
             val cleanPreviewUrl = musicPreviewUrl.trim().take(1000)
-            val initialStatus = if (isCurrentUserOwner() && copyrightStatus != "under_review") "approved" else "pending"
+            val initialStatus = if (copyrightStatus != "under_review") "approved" else "pending"
             val basePayload = mapOf(
                 "userId" to uid,
                 "creatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
@@ -856,7 +890,7 @@ class IndiaTikTokRepository(
                 "languageCode" to languageCode.take(16),
                 "category" to category.take(40),
                 "hashtags" to tags,
-                "status" to initialStatus, // Owner uploads are auto-approved; normal users start pending
+                "status" to initialStatus, // All creator and Owner uploads are auto-approved immediately
                 "downloadAllowed" to downloadAllowed,
                 "durationSec" to effectiveDuration,
                 "viewsCount" to 0L,
@@ -880,12 +914,30 @@ class IndiaTikTokRepository(
                 "musicClipDurationSec" to musicClipDurationSec.coerceIn(0L, 600L),
             )
 
-            val savedWithClipFields = writeVideoWithClipFallback(
-                fullPayload = fullPayload,
-                basePayload = basePayload,
-                writePayload = { data -> docRef.set(data).await() },
-            )
-            val statusLabel = if (initialStatus == "approved") "AUTO-APPROVED (Owner)" else "pending"
+            var savedStatus = initialStatus
+            val savedWithClipFields = try {
+                writeVideoWithClipFallback(
+                    fullPayload = fullPayload,
+                    basePayload = basePayload,
+                    writePayload = { data -> docRef.set(data).await() },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                // Backward compatibility: if older deployed firestore.rules still require status == 'pending'
+                // on create for non-owners, save as pending so the upload is never lost.
+                if (initialStatus == "approved" && !isCurrentUserOwner() && isPermissionDeniedError(t)) {
+                    savedStatus = "pending"
+                    writeVideoWithClipFallback(
+                        fullPayload = fullPayload + ("status" to "pending"),
+                        basePayload = basePayload + ("status" to "pending"),
+                        writePayload = { data -> docRef.set(data).await() },
+                    )
+                } else {
+                    throw t
+                }
+            }
+            val statusLabel = if (savedStatus == "approved") "AUTO-APPROVED (LIVE)" else "pending"
             val stepDetail = if (savedWithClipFields) {
                 "Document ID: ${docRef.id} · $statusLabel"
             } else {
@@ -948,7 +1000,7 @@ class IndiaTikTokRepository(
                 languageCode = languageCode.take(16),
                 category = category.take(40),
                 hashtags = tags,
-                status = initialStatus,
+                status = savedStatus,
                 downloadAllowed = downloadAllowed,
                 durationSec = effectiveDuration,
                 copyrightStatus = copyrightStatus,
@@ -963,7 +1015,7 @@ class IndiaTikTokRepository(
                     copyrightFlagged = copyrightStatus == "under_review",
                     copyrightMessage = copyrightMessage,
                     copyrightClaimId = copyrightClaimId,
-                    status = initialStatus,
+                    status = savedStatus,
                     createdVideo = createdVideo,
                 )
             )
@@ -1310,8 +1362,9 @@ class IndiaTikTokRepository(
             writeAuditLog(uid, email, "moderate_video", videoId, previousStatus, "$newStatus ${rejectionReason.take(80)}".trim())
             if (creatorUserId.isNotBlank()) {
                 val title = when (newStatus) {
-                    "approved" -> "Video Approved"
+                    "approved" -> "Video Live on Home"
                     "rejected" -> "Video Rejected"
+                    "hidden" -> "Video Hidden"
                     "removed" -> "Video Removed"
                     else -> "Video Status Updated"
                 }
@@ -1376,7 +1429,7 @@ class IndiaTikTokRepository(
                         val status = snap.getString("status").orEmpty()
                         val videoOwnerId = snap.getString("userId").orEmpty()
                         val currentCount = readLongField(snap, "likesCount")
-                        val canUpdate = status == "approved" || ownerNow || videoOwnerId == uid
+                        val canUpdate = status in FeedAndSocialHelpers.LIVE_FEED_STATUSES || ownerNow || videoOwnerId == uid
                         if (!canUpdate) return@runTransaction currentCount
                         val delta = if (currentlyLiked) -1L else 1L
                         val nextCount = (currentCount + delta).coerceAtLeast(0L)
@@ -1546,7 +1599,7 @@ class IndiaTikTokRepository(
                         if (!snap.exists()) return@runTransaction
                         val status = snap.getString("status").orEmpty()
                         val videoOwnerId = snap.getString("userId").orEmpty()
-                        if (status != "approved" && !ownerNow && videoOwnerId != uid) return@runTransaction
+                        if (status !in FeedAndSocialHelpers.LIVE_FEED_STATUSES && !ownerNow && videoOwnerId != uid) return@runTransaction
                         val currentCount = readLongField(snap, "commentsCount")
                         txn.update(
                             videoRef,
@@ -1609,7 +1662,7 @@ class IndiaTikTokRepository(
                         if (!snap.exists()) return@runTransaction
                         val status = snap.getString("status").orEmpty()
                         val videoOwnerId = snap.getString("userId").orEmpty()
-                        if (status != "approved" && !ownerNow && videoOwnerId != uid) return@runTransaction
+                        if (status !in FeedAndSocialHelpers.LIVE_FEED_STATUSES && !ownerNow && videoOwnerId != uid) return@runTransaction
                         val currentCount = readLongField(snap, "commentsCount")
                         val nextCount = safeDecrementedCount(currentCount) ?: return@runTransaction
                         txn.update(
@@ -2023,6 +2076,42 @@ class IndiaTikTokRepository(
         require(collectionName in setOf("Reports", "ProblemReports")) { "Unsupported report collection." }
         db.collection(collectionName).document(reportId).update("status", newStatus).await()
         writeAuditLog(uid, email, "update_report_status", "$collectionName/$reportId", previousStatus, newStatus)
+    }
+
+    suspend fun autoApprovePendingVideos(): Result<Int> = try {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        check(isCurrentUserOwner()) { "Only the authorized Owner can migrate pending videos." }
+        val snap = db.collection("Videos").whereEqualTo("status", "pending").get().await()
+        if (snap.isEmpty) {
+            Result.success(0)
+        } else {
+            val docs = snap.documents
+            var updated = 0
+            docs.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "status" to "approved",
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        ),
+                    )
+                }
+                batch.commit().await()
+                updated += chunk.size
+            }
+            if (updated > 0) {
+                writeAuditLog(uid, email, "auto_approve_pending_videos", "Videos", "pending:$updated", "approved:$updated")
+            }
+            Result.success(updated)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "Videos")
+        Result.failure(e)
     }
 
     suspend fun deleteVideoAsOwner(videoId: String, captionPreview: String): Result<Unit> =

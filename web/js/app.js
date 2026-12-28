@@ -127,16 +127,23 @@ function showToast(msg, duration = 2600) {
 }
 
 function getAllFeedVideos() {
+  const hiddenStatuses = new Set(["removed", "rejected", "hidden", "draft"]);
   const byId = new Map();
   for (const v of state.approvedVideos) {
-    if (v?.id) byId.set(v.id, v);
+    if (!v?.id) continue;
+    const status = String(v.status || "").trim().toLowerCase();
+    if (hiddenStatuses.has(status)) continue;
+    const existing = byId.get(v.id);
+    if (!existing || status === "approved") {
+      byId.set(v.id, v);
+    }
   }
   const uid = state.user?.uid || "";
   for (const v of state.myVideos || []) {
     if (!v?.id || byId.has(v.id)) continue;
     const status = String(v.status || "").trim().toLowerCase();
     const isOwn = !uid || v.userId === uid;
-    if (isOwn && status !== "removed" && status !== "rejected") {
+    if (isOwn && !hiddenStatuses.has(status)) {
       byId.set(v.id, v);
     }
   }
@@ -334,16 +341,33 @@ function startListeners(user) {
   clearSubscriptions();
   const uid = user.uid;
 
-  // Approved public videos
+  // Public live videos (auto-approved + legacy pending videos awaiting migration)
+  let fallbackSubscribed = false;
   state.unsubs.push(
     onSnapshot(
-      query(collection(db, "Videos"), where("status", "==", "approved")),
+      query(collection(db, "Videos"), where("status", "in", ["approved", "pending"])),
       (snap) => {
         state.approvedVideos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         renderFeed();
         if (state.currentTab === "explore") renderExplore();
       },
-      (err) => console.warn("Approved videos listener:", err?.message)
+      (err) => {
+        console.warn("Live videos listener:", err?.message);
+        if (err?.code === "permission-denied" && !fallbackSubscribed) {
+          fallbackSubscribed = true;
+          state.unsubs.push(
+            onSnapshot(
+              query(collection(db, "Videos"), where("status", "==", "approved")),
+              (snap) => {
+                state.approvedVideos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+                renderFeed();
+                if (state.currentTab === "explore") renderExplore();
+              },
+              (fbErr) => console.warn("Approved fallback listener:", fbErr?.message)
+            )
+          );
+        }
+      }
     )
   );
 
@@ -430,18 +454,28 @@ function startListeners(user) {
     )
   );
 
-  // Owner moderation queue
+  // Owner moderation queue + automatic migration of legacy pending videos to approved
   if (state.isOwner) {
+    const autoMigratedIds = new Set();
     state.unsubs.push(
       onSnapshot(
         query(
           collection(db, "Videos"),
-          where("status", "in", ["pending", "approved", "rejected", "removed", "draft"])
+          where("status", "in", ["pending", "approved", "rejected", "removed", "hidden", "draft"])
         ),
         (snap) => {
           state.allVideosForOwner = snap.docs
             .map((d) => ({ id: d.id, ...d.data() }))
             .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+          snap.docs.forEach((d) => {
+            if (String(d.data()?.status || "").trim().toLowerCase() === "pending" && !autoMigratedIds.has(d.id)) {
+              autoMigratedIds.add(d.id);
+              updateDoc(doc(db, "Videos", d.id), {
+                status: "approved",
+                updatedAt: serverTimestamp(),
+              }).catch((err) => console.warn("Auto-approve migration failed for", d.id, err?.message));
+            }
+          });
           if (state.currentTab === "owner") renderOwnerPanel();
         },
         (err) => console.warn("Owner videos listener:", err?.message)
@@ -1316,7 +1350,7 @@ async function handleSubmitVideo() {
       .filter((t, i, arr) => arr.indexOf(t) === i)
       .slice(0, 10);
 
-    const initialStatus = state.isOwner ? "approved" : "pending";
+    let savedStatus = "approved";
     const payload = {
       userId: uid,
       creatorUsername: (state.profile?.username || "creator").slice(0, 40),
@@ -1332,7 +1366,7 @@ async function handleSubmitVideo() {
       languageCode: $("upload-language-select").value || "en-IN",
       category: $("upload-category-select").value || "General",
       hashtags: tags,
-      status: initialStatus,
+      status: savedStatus,
       downloadAllowed: $("upload-download-toggle").checked,
       durationSec: Math.min(UPLOAD_LIMITS.maxVideoDurationSec, Math.round(cloudResult.durationSec || 0)),
       viewsCount: 0,
@@ -1360,22 +1394,30 @@ async function handleSubmitVideo() {
       }
     }
 
-    await setDoc(docRef, payload);
+    try {
+      await setDoc(docRef, payload);
+    } catch (writeErr) {
+      if (writeErr?.code === "permission-denied" && !state.isOwner) {
+        savedStatus = "pending";
+        await setDoc(docRef, { ...payload, status: "pending" });
+      } else {
+        throw writeErr;
+      }
+    }
 
     const localCreated = {
       ...payload,
+      status: savedStatus,
       id: docRef.id,
       createdAt: { seconds: Math.floor(Date.now() / 1000) },
       createdAtMs: Date.now(),
     };
     state.myVideos = [localCreated, ...(state.myVideos || []).filter((v) => v.id !== docRef.id)];
-    if (initialStatus === "approved") {
-      state.approvedVideos = [localCreated, ...(state.approvedVideos || []).filter((v) => v.id !== docRef.id)];
-    }
+    state.approvedVideos = [localCreated, ...(state.approvedVideos || []).filter((v) => v.id !== docRef.id)];
     renderFeed();
     if (state.currentTab === "profile") renderProfile();
 
-    const statusLabel = initialStatus === "approved" ? "AUTO-APPROVED (Owner)" : "pending";
+    const statusLabel = savedStatus === "approved" ? "AUTO-APPROVED (LIVE)" : "pending";
     steps[4].status = "pass";
     steps[4].detail = `Document ID: ${docRef.id} · ${statusLabel}`;
     renderUploadStepLog(steps, "Complete");
@@ -1389,11 +1431,10 @@ async function handleSubmitVideo() {
     $("upload-progress-pct").textContent = "100%";
     $("upload-progress-bar").style.width = "100%";
     $("upload-progress-stage").textContent = `Upload complete · ID: ${docRef.id}`;
-    $("upload-success-msg").textContent = initialStatus === "approved"
-      ? `Document ID: ${docRef.id}. Uploaded & AUTO-APPROVED — live on Home immediately.`
-      : `Document ID: ${docRef.id}. Uploaded & visible in your Profile and Home while pending Owner approval.`;
+    $("upload-success-msg").textContent =
+      `Document ID: ${docRef.id}. Uploaded & live on Home immediately for everyone.`;
     okBanner.classList.remove("hidden");
-    showToast(initialStatus === "approved" ? "Uploaded & live on Home!" : "Video uploaded! Visible in your Profile & Home.");
+    showToast("Uploaded & live on Home!");
   } catch (err) {
     failAt(5, err?.code || "FIRESTORE_ERROR", err?.message || "Failed to save video document in Firestore.");
     return;
@@ -1570,7 +1611,12 @@ function renderOwnerPanel() {
         <div class="btn-row">
           ${
             v.status !== "approved"
-              ? `<button type="button" class="btn btn-primary btn-sm" data-owner-mod="approved" data-id="${escapeHtml(v.id)}">Approve</button>`
+              ? `<button type="button" class="btn btn-primary btn-sm" data-owner-mod="approved" data-id="${escapeHtml(v.id)}">${v.status === "removed" || v.status === "rejected" || v.status === "hidden" ? "Restore" : "Approve"}</button>`
+              : ""
+          }
+          ${
+            v.status !== "removed" && v.status !== "rejected" && v.status !== "hidden"
+              ? `<button type="button" class="btn btn-outline btn-sm" data-owner-mod="removed" data-id="${escapeHtml(v.id)}">Hide</button>`
               : ""
           }
           ${

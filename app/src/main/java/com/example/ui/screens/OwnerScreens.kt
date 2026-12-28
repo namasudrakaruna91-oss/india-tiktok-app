@@ -489,6 +489,8 @@ private fun OwnerVideosTab(vm: AppViewModel) {
     val videos = (state as? UiState.Success)?.data.orEmpty()
     val sortedVideos = remember(videos) { FeedAndSocialHelpers.sortModerationVideosPendingFirst(videos) }
     val pendingCount = remember(sortedVideos) { sortedVideos.count { it.status.equals("pending", ignoreCase = true) } }
+    val liveCount = remember(sortedVideos) { sortedVideos.count { it.status.trim().lowercase() in FeedAndSocialHelpers.LIVE_FEED_STATUSES } }
+    val hiddenCount = remember(sortedVideos) { sortedVideos.count { it.status.trim().lowercase() in FeedAndSocialHelpers.HIDDEN_FEED_STATUSES } }
     var rejectTarget by remember { mutableStateOf<VideoRecord?>(null) }
     var rejectReason by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<VideoRecord?>(null) }
@@ -496,14 +498,24 @@ private fun OwnerVideosTab(vm: AppViewModel) {
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Text("Video Moderation (/owner/videos)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
-            Text("Unapproved videos remain hidden from public feeds. Only the Owner can permanently delete.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+            Text("All new uploads go live on Home immediately. Use Hide or Delete to remove any wrong video from everyone's Home.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
             if (state is UiState.Success) {
                 Text(
-                    "Pending approval: $pendingCount · Total videos: ${sortedVideos.size}",
+                    "Live on Home: $liveCount · Old Pending: $pendingCount · Hidden/Removed: $hiddenCount · Total: ${sortedVideos.size}",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = if (pendingCount > 0) WarningAmber else SuccessGreen,
                     modifier = Modifier.padding(top = 4.dp).testTag("owner_videos_pending_summary"),
                 )
+                if (pendingCount > 0 && vm.isVerifiedOwner) {
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = { vm.approveAllPendingVideos() },
+                        colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_approve_all_pending_btn"),
+                    ) {
+                        Text("Approve All Old Pending ($pendingCount)", color = NoirBackground, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
         when (val s = state) {
@@ -525,55 +537,74 @@ private fun OwnerVideosTab(vm: AppViewModel) {
             }
             is UiState.Success -> {
                 if (sortedVideos.isEmpty()) {
-                    item { Text("Moderation queue is currently empty.", color = NoirTextMuted) }
+                    item { Text("No uploaded videos yet.", color = NoirTextMuted) }
                 } else {
                     items(sortedVideos, key = { it.id }) { v ->
-                Surface(color = NoirSurfaceElevated, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, NoirBorder), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("@${v.creatorUsername}", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
-                            Text(v.status.uppercase(), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (v.status == "approved") SuccessGreen else WarningAmber)
+                        val statusLower = v.status.trim().lowercase()
+                        val isHidden = statusLower in FeedAndSocialHelpers.HIDDEN_FEED_STATUSES
+                        val badgeLabel = when (statusLower) {
+                            "approved" -> "LIVE"
+                            "pending" -> "PENDING (LIVE)"
+                            "hidden" -> "HIDDEN"
+                            "removed" -> "REMOVED"
+                            "rejected" -> "REJECTED"
+                            else -> statusLower.uppercase()
                         }
-                        Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary)
-                        if (v.rejectionReason.isNotBlank()) {
-                            Text("Reason: ${v.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
+                        val badgeColor = when {
+                            statusLower == "approved" -> SuccessGreen
+                            statusLower == "pending" -> WarningAmber
+                            else -> CrimsonPrimary
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { vm.moderateVideo(v, "approved") },
-                                enabled = vm.isVerifiedOwner,
-                                colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) { Text("Approve", color = NoirBackground) }
-                            OutlinedButton(
-                                onClick = { rejectTarget = v },
-                                enabled = vm.isVerifiedOwner,
-                                border = BorderStroke(1.dp, CrimsonPrimary),
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) { Text("Reject", color = CrimsonPrimary) }
-                            OutlinedButton(
-                                onClick = { vm.moderateVideo(v, "removed", "Removed by Owner") },
-                                enabled = vm.isVerifiedOwner,
-                                border = BorderStroke(1.dp, NoirBorder),
-                                modifier = Modifier.weight(1f).height(48.dp),
-                            ) { Text("Remove") }
-                        }
-                        OutlinedButton(
-                            onClick = { deleteTarget = v },
-                            enabled = vm.isVerifiedOwner,
-                            border = BorderStroke(1.dp, CrimsonPrimary),
-                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_hard_delete_video_${v.id}"),
-                        ) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Permanently delete video", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Permanent Delete (Owner Only)", color = CrimsonPrimary)
+                        Surface(color = NoirSurfaceElevated, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, NoirBorder), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("@${v.creatorUsername}", style = MaterialTheme.typography.titleSmall, color = CrimsonPrimary)
+                                    Text(badgeLabel, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = badgeColor)
+                                }
+                                Text(v.caption, style = MaterialTheme.typography.bodyMedium, color = NoirTextPrimary)
+                                if (v.rejectionReason.isNotBlank()) {
+                                    Text("Reason: ${v.rejectionReason}", style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (statusLower != "approved") {
+                                        Button(
+                                            onClick = { vm.moderateVideo(v, "approved") },
+                                            enabled = vm.isVerifiedOwner,
+                                            colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
+                                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_restore_video_${v.id}"),
+                                        ) { Text(if (isHidden) "Restore" else "Approve", color = NoirBackground) }
+                                    }
+                                    if (!isHidden) {
+                                        OutlinedButton(
+                                            onClick = { vm.moderateVideo(v, "removed", "Hidden by Owner") },
+                                            enabled = vm.isVerifiedOwner,
+                                            border = BorderStroke(1.dp, NoirBorder),
+                                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_hide_video_${v.id}"),
+                                        ) { Text("Hide") }
+                                    }
+                                    OutlinedButton(
+                                        onClick = { rejectTarget = v },
+                                        enabled = vm.isVerifiedOwner,
+                                        border = BorderStroke(1.dp, CrimsonPrimary),
+                                        modifier = Modifier.weight(1f).height(48.dp),
+                                    ) { Text("Reject", color = CrimsonPrimary) }
+                                }
+                                OutlinedButton(
+                                    onClick = { deleteTarget = v },
+                                    enabled = vm.isVerifiedOwner,
+                                    border = BorderStroke(1.dp, CrimsonPrimary),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("owner_hard_delete_video_${v.id}"),
+                                ) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Permanently delete video", tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Permanent Delete (Owner Only)", color = CrimsonPrimary)
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    }
     }
 
     rejectTarget?.let { target ->
