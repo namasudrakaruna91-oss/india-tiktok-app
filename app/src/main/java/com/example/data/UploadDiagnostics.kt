@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.ui.util.VideoTooBigException
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.storage.StorageException
 
@@ -95,6 +96,9 @@ data class UploadStepLog(
 fun extractUploadErrorCode(error: Throwable?): String {
     if (error == null) return "UNKNOWN_ERROR"
     val chain = generateSequence(error) { it.cause }.toList()
+    chain.filterIsInstance<VideoTooBigException>().firstOrNull()?.let {
+        return com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE
+    }
     chain.filterIsInstance<CloudinaryUploadHttpException>().firstOrNull()?.let { ex ->
         return "CLOUDINARY_HTTP_${ex.httpCode}"
     }

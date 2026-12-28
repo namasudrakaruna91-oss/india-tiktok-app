@@ -73,6 +73,7 @@ import com.example.ui.screens.owner.OwnerReportsTab
 import com.example.ui.screens.owner.OwnerSecurityTab
 import com.example.ui.screens.owner.OwnerUsersAndCreatorsTab
 import com.example.ui.util.AppUpdateAndRoleHelper
+import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.theme.CrimsonPrimary
 import com.example.ui.theme.CrimsonSoft
 import com.example.ui.theme.NoirBackground
@@ -486,6 +487,8 @@ private fun StatusRow(label: String, enabled: Boolean) {
 private fun OwnerVideosTab(vm: AppViewModel) {
     val state by vm.moderationVideos.collectAsState()
     val videos = (state as? UiState.Success)?.data.orEmpty()
+    val sortedVideos = remember(videos) { FeedAndSocialHelpers.sortModerationVideosPendingFirst(videos) }
+    val pendingCount = remember(sortedVideos) { sortedVideos.count { it.status.equals("pending", ignoreCase = true) } }
     var rejectTarget by remember { mutableStateOf<VideoRecord?>(null) }
     var rejectReason by remember { mutableStateOf("") }
     var deleteTarget by remember { mutableStateOf<VideoRecord?>(null) }
@@ -494,6 +497,14 @@ private fun OwnerVideosTab(vm: AppViewModel) {
         item {
             Text("Video Moderation (/owner/videos)", style = MaterialTheme.typography.headlineMedium, color = NoirTextPrimary)
             Text("Unapproved videos remain hidden from public feeds. Only the Owner can permanently delete.", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+            if (state is UiState.Success) {
+                Text(
+                    "Pending approval: $pendingCount · Total videos: ${sortedVideos.size}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (pendingCount > 0) WarningAmber else SuccessGreen,
+                    modifier = Modifier.padding(top = 4.dp).testTag("owner_videos_pending_summary"),
+                )
+            }
         }
         when (val s = state) {
             is UiState.Loading -> item { Text("Loading moderation queue…", color = NoirTextSecondary) }
@@ -513,10 +524,10 @@ private fun OwnerVideosTab(vm: AppViewModel) {
                 }
             }
             is UiState.Success -> {
-                if (videos.isEmpty()) {
+                if (sortedVideos.isEmpty()) {
                     item { Text("Moderation queue is currently empty.", color = NoirTextMuted) }
                 } else {
-                    items(videos, key = { it.id }) { v ->
+                    items(sortedVideos, key = { it.id }) { v ->
                 Surface(color = NoirSurfaceElevated, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, NoirBorder), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

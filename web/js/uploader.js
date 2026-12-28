@@ -74,12 +74,11 @@ export function validateVideoFile(file) {
   if (file.size <= 0) {
     return { ok: false, code: "EMPTY_FILE", message: "Selected video file is empty (0 bytes)." };
   }
-  if (file.size > UPLOAD_LIMITS.maxVideoBytes) {
-    const mb = Math.round(file.size / (1024 * 1024));
+  if (file.size > 100 * 1024 * 1024) {
     return {
       ok: false,
-      code: "FILE_TOO_LARGE",
-      message: `Video is ${mb} MB. Maximum allowed size is 500 MB.`,
+      code: "VIDEO_TOO_BIG",
+      message: "Video too big, please choose a video under 100 MB",
     };
   }
   return { ok: true };
@@ -166,7 +165,12 @@ function uploadSingleChunkXhr({ chunkBlob, fileName, uniqueUploadId, rangeStart,
  * Retries transient network / 429 / 5xx chunk failures automatically.
  */
 export async function uploadVideoToCloudinary(file, { onBeforeStart, onProgress } = {}) {
-  const totalBytes = file.size;
+  const totalBytes = file?.size || 0;
+  if (totalBytes > 100 * 1024 * 1024) {
+    const err = new Error("Video too big, please choose a video under 100 MB");
+    err.code = "VIDEO_TOO_BIG";
+    throw err;
+  }
   const chunkSize = CLOUDINARY.chunkSizeBytes;
   const isChunked = totalBytes > chunkSize;
   const uniqueUploadId = makeUniqueUploadId();
@@ -221,6 +225,12 @@ export async function uploadVideoToCloudinary(file, { onBeforeStart, onProgress 
           ? isRetryableStatus(err.statusCode)
           : err?.name === "TypeError";
         if (!retryable || attempt >= maxAttempts - 1) {
+          const lower = String(err?.message || "").toLowerCase();
+          if (lower.includes("file size too large") || lower.includes("104857600")) {
+            const friendly = new Error("Video too big, please choose a video under 100 MB");
+            friendly.code = "VIDEO_TOO_BIG";
+            throw friendly;
+          }
           throw err;
         }
       }

@@ -1194,6 +1194,14 @@ fun UploadVideoScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
                         )
+                        if (com.example.ui.util.VideoCompressor.needsCompression(meta.sizeBytes)) {
+                            Text(
+                                "Video is over 90 MB — it will be compressed to 720p H.264 automatically before upload (audio kept).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WarningAmber,
+                                modifier = Modifier.testTag("upload_auto_compress_notice"),
+                            )
+                        }
                     }
                     pickedValidationError?.let { err ->
                         Text(
@@ -1303,7 +1311,7 @@ fun UploadVideoScreen(
                         color = WarningAmber,
                     )
                     Text(
-                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB. Uploads directly to Cloudinary in 6 MB chunks with retry (never loads whole video into memory). Uploads start with status: pending in Cloud Firestore.",
+                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads start with status: pending in Cloud Firestore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )
@@ -1641,11 +1649,14 @@ fun UploadVideoScreen(
                         modifier = Modifier.fillMaxWidth().testTag("upload_success_banner"),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val isAutoApproved = st.status.equals("approved", ignoreCase = true)
+                            val statusUpper = st.status.trim().ifBlank { "pending" }.uppercase()
                             Text(
                                 when {
                                     st.copyrightFlagged -> "Copyright Claim - Under Review"
-                                    st.storageSynced -> "Uploaded & Cloud Synced · Status: PENDING"
-                                    else -> "Saved Locally — NOT Uploaded to Cloud · Status: PENDING"
+                                    st.storageSynced && isAutoApproved -> "Uploaded & Live on Home · Status: APPROVED"
+                                    st.storageSynced -> "Uploaded & Cloud Synced · Status: $statusUpper"
+                                    else -> "Saved Locally — NOT Uploaded to Cloud · Status: $statusUpper"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = if (st.copyrightFlagged) CrimsonPrimary else syncColor,
@@ -1654,7 +1665,8 @@ fun UploadVideoScreen(
                                 when {
                                     st.copyrightFlagged -> "${st.copyrightMessage.ifBlank { "This video matches an earlier video by another creator and is NOT public." }} You can send an appeal from Profile -> Copyright."
                                     else -> "ID: ${st.videoId}. ${st.storageNote.ifBlank {
-                                        if (st.storageSynced) "It will appear in the Owner Panel for approval and in the public feed once approved."
+                                        if (st.storageSynced && isAutoApproved) "Your Owner upload was auto-approved and is live on Home immediately."
+                                        else if (st.storageSynced) "It is visible in your Profile right away and will appear publicly once approved by the Owner."
                                         else "Cloud upload did not complete. Your file is NOT synced across devices yet."
                                     }}"
                                 },
@@ -1691,37 +1703,53 @@ fun UploadVideoScreen(
                 item {
                     val failStep = st.stepNumber ?: stepLog.failedStep ?: 1
                     val errCode = st.errorCode.ifBlank { stepLog.errorCode }.ifBlank { "UNKNOWN_ERROR" }
-                    Surface(
-                        color = CrimsonSoft,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.5.dp, CrimsonPrimary),
-                        modifier = Modifier.fillMaxWidth().testTag("upload_error_banner"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    val isVideoTooBig = com.example.ui.util.VideoCompressor.isVideoTooBigErrorCodeOrMessage(errCode, st.message)
+                    if (isVideoTooBig) {
+                        Surface(
+                            color = NoirSurfaceElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, WarningAmber),
+                            modifier = Modifier.fillMaxWidth().testTag("upload_error_banner"),
                         ) {
                             Text(
-                                text = "Step $failStep Failed — Stayed on Upload Screen",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = CrimsonPrimary,
+                                text = com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NoirTextPrimary,
+                                modifier = Modifier.padding(16.dp),
                             )
-                            Text(
-                                text = "Error Code: $errCode",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = WarningAmber,
-                                modifier = Modifier.testTag("upload_error_code"),
-                            )
-                            SelectionContainer {
+                        }
+                    } else {
+                        Surface(
+                            color = CrimsonSoft,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.5.dp, CrimsonPrimary),
+                            modifier = Modifier.fillMaxWidth().testTag("upload_error_banner"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 Text(
-                                    text = st.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = NoirTextPrimary,
+                                    text = "Step $failStep Failed — Stayed on Upload Screen",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = CrimsonPrimary,
                                 )
-                            }
-                            if (!uploadsPaused && caption.isNotBlank() && pickedValidationError == null) {
-                                OutlinedButton(
-                                    onClick = {
+                                Text(
+                                    text = "Error Code: $errCode",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = WarningAmber,
+                                    modifier = Modifier.testTag("upload_error_code"),
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = st.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NoirTextPrimary,
+                                    )
+                                }
+                                if (!uploadsPaused && caption.isNotBlank() && pickedValidationError == null) {
+                                    OutlinedButton(
+                                        onClick = {
                                         vm.uploadVideo(
                                             caption = caption,
                                             languageCode = language.ifBlank { "en-IN" },
@@ -1749,7 +1777,8 @@ fun UploadVideoScreen(
                                 ) {
                                     Icon(Icons.Filled.Refresh, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Retry Upload", color = CrimsonPrimary)
+                                        Text("Retry Upload", color = CrimsonPrimary)
+                                    }
                                 }
                             }
                         }
@@ -1809,14 +1838,19 @@ fun UploadVideoScreen(
                 colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("submit_upload_button"),
             ) {
-                val pctLabel = (currentUploadState as? UploadState.Uploading)?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
+                val uploadingState = currentUploadState as? UploadState.Uploading
+                val isCompressing = uploadingState?.stage?.startsWith("Compressing", ignoreCase = true) == true
+                val pctLabel = uploadingState?.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
                 Text(
                     when {
                         !isLoggedIn -> "Login first"
                         uploadsPaused -> "Uploads Paused by Owner"
                         isInspectingMedia -> "Preparing $mediaLabel…"
+                        isCompressing && pctLabel != null -> "Compressing video… $pctLabel"
+                        isCompressing -> "Compressing video…"
                         isUploading && pctLabel != null -> "Uploading $mediaLabel… $pctLabel"
                         isUploading -> "Uploading $mediaLabel…"
+                        vm.isVerifiedOwner -> "Submit $mediaLabel (Auto-Approve)"
                         else -> "Submit $mediaLabel (Status: pending)"
                     }
                 )
@@ -1945,12 +1979,15 @@ private fun UploadStepLogCard(
     stepLog: UploadStepLog,
     liveAuthUid: String?,
 ) {
+    val isFriendlyTooBigFailure = stepLog.failedStep != null &&
+        com.example.ui.util.VideoCompressor.isVideoTooBigErrorCodeOrMessage(stepLog.errorCode, stepLog.errorMessage)
     Surface(
         color = NoirSurfaceElevated,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             1.dp,
             when {
+                isFriendlyTooBigFailure -> WarningAmber
                 stepLog.failedStep != null -> CrimsonPrimary
                 stepLog.allPassed -> SuccessGreen
                 else -> NoirBorder
@@ -1977,11 +2014,14 @@ private fun UploadStepLogCard(
                 } else {
                     rawEntry
                 }
-                val (badgeText, badgeColor) = when (entry.status) {
-                    UploadStepStatus.PASS -> "PASS" to SuccessGreen
-                    UploadStepStatus.RUNNING -> "RUN" to WarningAmber
-                    UploadStepStatus.FAIL -> "FAIL" to CrimsonPrimary
-                    UploadStepStatus.PENDING -> "WAIT" to NoirTextMuted
+                val isStepTooBig = entry.status == UploadStepStatus.FAIL &&
+                    com.example.ui.util.VideoCompressor.isVideoTooBigErrorCodeOrMessage(stepLog.errorCode, entry.detail)
+                val (badgeText, badgeColor) = when {
+                    isStepTooBig -> "SIZE" to WarningAmber
+                    entry.status == UploadStepStatus.PASS -> "PASS" to SuccessGreen
+                    entry.status == UploadStepStatus.RUNNING -> "RUN" to WarningAmber
+                    entry.status == UploadStepStatus.FAIL -> "FAIL" to CrimsonPrimary
+                    else -> "WAIT" to NoirTextMuted
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().testTag("upload_step_${entry.stepNumber}"),
@@ -2009,11 +2049,12 @@ private fun UploadStepLogCard(
                             Text(
                                 text = entry.detail,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = when (entry.status) {
-                                    UploadStepStatus.FAIL -> CrimsonPrimary
-                                    UploadStepStatus.PASS -> SuccessGreen
-                                    UploadStepStatus.RUNNING -> WarningAmber
-                                    UploadStepStatus.PENDING -> NoirTextSecondary
+                                color = when {
+                                    isStepTooBig -> WarningAmber
+                                    entry.status == UploadStepStatus.FAIL -> CrimsonPrimary
+                                    entry.status == UploadStepStatus.PASS -> SuccessGreen
+                                    entry.status == UploadStepStatus.RUNNING -> WarningAmber
+                                    else -> NoirTextSecondary
                                 },
                             )
                         }

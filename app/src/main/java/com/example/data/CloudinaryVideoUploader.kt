@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.ui.util.VideoCompressor
+import com.example.ui.util.VideoTooBigException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -67,6 +69,7 @@ object CloudinaryVideoUploader {
     const val CLOUD_NAME = "qjgj6a3a"
     const val UPLOAD_PRESET = "india_tiktok_upload"
     const val UPLOAD_ENDPOINT = "https://api.cloudinary.com/v1_1/$CLOUD_NAME/video/upload"
+    const val IMAGE_UPLOAD_ENDPOINT = "https://api.cloudinary.com/v1_1/$CLOUD_NAME/image/upload"
 
     /**
      * Cloudinary requires every non-final chunk in a chunked upload to be >= 5 MB.
@@ -114,12 +117,8 @@ object CloudinaryVideoUploader {
                 IllegalStateException("Unable to determine video file size. Please re-select the video from Gallery or Files.")
             )
         }
-        if (resolvedTotalBytes > FirebaseStorageHelper.MAX_VIDEO_BYTES) {
-            return@withContext Result.failure(
-                IllegalArgumentException(
-                    "Video is ${(resolvedTotalBytes / (1024L * 1024L))} MB. Maximum allowed size is 500 MB."
-                )
-            )
+        if (VideoCompressor.exceedsCloudinaryLimit(resolvedTotalBytes)) {
+            return@withContext Result.failure(VideoTooBigException())
         }
         val resolvedName = sanitizeFileName(
             fileName.ifBlank { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }
@@ -154,6 +153,70 @@ object CloudinaryVideoUploader {
             fileName = resolvedName,
             contentType = resolvedMime,
             endpointUrl = UPLOAD_ENDPOINT,
+            uploadPreset = UPLOAD_PRESET,
+            chunkSizeBytes = DEFAULT_CHUNK_SIZE_BYTES,
+            maxRetriesPerChunk = DEFAULT_MAX_RETRIES_PER_CHUNK,
+            retryBackoffMs = 750L,
+            transport = defaultTransport,
+            onProgress = onProgress,
+        )
+    }
+
+    suspend fun uploadImageUri(
+        context: Context?,
+        localUriString: String,
+        mimeType: String,
+        fileName: String = "",
+        sizeBytes: Long = 0L,
+        onProgress: (fraction: Float, bytesTransferred: Long, totalBytes: Long) -> Unit = { _, _, _ -> },
+    ): Result<CloudinaryUploadResult> = withContext(Dispatchers.IO) {
+        val cleanUri = localUriString.trim()
+        if (cleanUri.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("No image URI selected."))
+        }
+        val uri = try {
+            Uri.parse(cleanUri)
+        } catch (t: Throwable) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid image URI: ${t.message}", t))
+        }
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "content" && context == null) {
+            return@withContext Result.failure(IllegalStateException("Application context is required to read image URI."))
+        }
+        val resolvedTotalBytes = resolveUriSizeBytes(context, uri, sizeBytes)
+        if (resolvedTotalBytes <= 0L) {
+            return@withContext Result.failure(
+                IllegalStateException("Unable to determine image file size. Please re-select the image.")
+            )
+        }
+        if (resolvedTotalBytes > FirebaseStorageHelper.MAX_IMAGE_BYTES) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Image is too large (max 10 MB).")
+            )
+        }
+        val resolvedMime = mimeType.trim().ifBlank { "image/jpeg" }
+        val resolvedName = sanitizeFileName(
+            fileName.ifBlank { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }
+                .ifBlank { "kabrazo_ad.jpg" }
+        )
+        val openStream: () -> InputStream = {
+            if (scheme == "file" || scheme.isBlank()) {
+                val file = File(uri.path ?: cleanUri)
+                if (!file.exists() || !file.canRead()) {
+                    throw IOException("Selected image file cannot be read.")
+                }
+                FileInputStream(file)
+            } else {
+                context!!.contentResolver.openInputStream(uri)
+                    ?: throw IOException("ContentResolver could not open image URI.")
+            }
+        }
+        uploadStream(
+            openStream = openStream,
+            totalBytes = resolvedTotalBytes,
+            fileName = resolvedName,
+            contentType = resolvedMime,
+            endpointUrl = IMAGE_UPLOAD_ENDPOINT,
             uploadPreset = UPLOAD_PRESET,
             chunkSizeBytes = DEFAULT_CHUNK_SIZE_BYTES,
             maxRetriesPerChunk = DEFAULT_MAX_RETRIES_PER_CHUNK,
@@ -351,7 +414,7 @@ object CloudinaryVideoUploader {
         }
     }
 
-    private fun resolveUriSizeBytes(context: Context?, uri: Uri, sizeHint: Long): Long {
+    internal fun resolveUriSizeBytes(context: Context?, uri: Uri, sizeHint: Long): Long {
         val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme == "file" || scheme.isBlank()) {
             val path = uri.path ?: uri.toString()
@@ -363,6 +426,10 @@ object CloudinaryVideoUploader {
                 context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
             }.getOrDefault(-1L)
             if (afdLen > 0L) return afdLen
+            val pfdLen = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+            }.getOrDefault(-1L)
+            if (pfdLen > 0L) return pfdLen
             val queriedLen = runCatching {
                 context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
                     if (c.moveToFirst()) {

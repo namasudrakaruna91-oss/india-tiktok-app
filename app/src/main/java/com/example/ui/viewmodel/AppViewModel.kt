@@ -108,6 +108,7 @@ sealed interface UploadState {
         val copyrightFlagged: Boolean = false,
         val copyrightMessage: String = "",
         val copyrightClaimId: String = "",
+        val status: String = "pending",
     ) : UploadState
     data class Error(
         val message: String,
@@ -228,11 +229,39 @@ class AppViewModel(
     private val _optimisticLikedOverrides = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     private val _optimisticLikeCounts = MutableStateFlow<Map<String, Pair<Boolean, Long>>>(emptyMap())
     private val _optimisticCommentDeltas = MutableStateFlow<Map<String, Pair<Long, Long>>>(emptyMap())
+    private val _serverLikedVideoIds = MutableStateFlow<Set<String>?>(null)
+    private val _serverEngagementCounts = MutableStateFlow<Map<String, com.example.ui.util.VideoEngagementSnapshot>>(emptyMap())
 
     private val _profileVideosRefreshTrigger = MutableStateFlow(0)
+    private val _recentlyUploadedVideos = MutableStateFlow<List<VideoRecord>>(emptyList())
 
     fun refreshProfileVideos() {
         _profileVideosRefreshTrigger.value = _profileVideosRefreshTrigger.value + 1
+    }
+
+    fun refreshFeedEngagement(videoIds: List<String> = emptyList()) {
+        val targetIds = (videoIds.ifEmpty { feedVideos.value.map { it.id } })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("preview_") }
+            .distinct()
+        viewModelScope.launch {
+            repository.fetchMyLikesFromServer(currentUserId)
+                .onSuccess { serverLikes ->
+                    _serverLikedVideoIds.value = serverLikes
+                }
+            if (targetIds.isNotEmpty()) {
+                repository.fetchVideoEngagementFromServer(targetIds)
+                    .onSuccess { fetched ->
+                        if (fetched.isNotEmpty()) {
+                            _serverEngagementCounts.value = _serverEngagementCounts.value + fetched
+                            // Clear optimistic overrides for videos now confirmed by server
+                            val confirmedKeys = fetched.keys
+                            _optimisticLikeCounts.value = _optimisticLikeCounts.value.filterKeys { it !in confirmedKeys || it in inFlightLikes }
+                            _optimisticLikedOverrides.value = _optimisticLikedOverrides.value.filterKeys { it !in confirmedKeys || it in inFlightLikes }
+                        }
+                    }
+            }
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -240,17 +269,35 @@ class AppViewModel(
         combine(
             _profileVideosRefreshTrigger.flatMapLatest { repository.observeMyVideos(currentUserId) }
                 .unwrapFirestoreUiState("Failed to load your videos"),
+            _recentlyUploadedVideos,
             _viewedBaselineCounts,
             _optimisticLikeCounts,
             _optimisticCommentDeltas,
-        ) { state, viewBaselines, likeCounts, commentDeltas ->
-            if (state is UiState.Success) {
-                val withViews = FeedAndSocialHelpers.applySessionViewBoost(state.data, viewBaselines)
+        ) { state, recentUploads, viewBaselines, likeCounts, commentDeltas ->
+            val withRecent = when (state) {
+                is UiState.Success -> UiState.Success(
+                    FeedAndSocialHelpers.mergeWithRecentUploads(state.data, recentUploads)
+                )
+                is UiState.Loading -> if (recentUploads.isNotEmpty()) UiState.Success(recentUploads) else state
+                is UiState.Error -> if (recentUploads.isNotEmpty()) UiState.Success(recentUploads) else state
+            }
+            if (withRecent is UiState.Success) {
+                val withViews = FeedAndSocialHelpers.applySessionViewBoost(withRecent.data, viewBaselines)
                 val withLikes = FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
                 UiState.Success(FeedAndSocialHelpers.applySessionCommentDeltas(withLikes, commentDeltas))
             } else {
-                state
+                withRecent
             }
+        }.combine(_serverEngagementCounts) { state, serverCounts ->
+            if (state is UiState.Success) {
+                UiState.Success(
+                    FeedAndSocialHelpers.applyServerEngagementCounts(
+                        videos = state.data,
+                        likedVideoIds = _serverLikedVideoIds.value.orEmpty(),
+                        serverCounts = serverCounts,
+                    )
+                )
+            } else state
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     private val myVideosForFeed: Flow<List<VideoRecord>> =
@@ -285,7 +332,15 @@ class AppViewModel(
             "feedVideos summary: approvedRaw=${approvedRaw.size}, own=${ownVideos.size}, final=${merged.size}, ids=${merged.map { it.id }}",
         )
         val withViews = FeedAndSocialHelpers.applySessionViewBoost(merged, viewBaselines)
-        FeedAndSocialHelpers.applySessionLikeCounts(withViews, likeCounts)
+        withViews
+    }.combine(_serverEngagementCounts) { videos, serverCounts ->
+        FeedAndSocialHelpers.applyServerEngagementCounts(
+            videos = videos,
+            likedVideoIds = _serverLikedVideoIds.value.orEmpty() + _optimisticLikedOverrides.value.filterValues { it }.keys,
+            serverCounts = serverCounts,
+        )
+    }.combine(_optimisticLikeCounts) { videos, likeCounts ->
+        FeedAndSocialHelpers.applySessionLikeCounts(videos, likeCounts)
     }.combine(_optimisticCommentDeltas) { videos, commentDeltas ->
         FeedAndSocialHelpers.applySessionCommentDeltas(videos, commentDeltas)
     }
@@ -294,6 +349,14 @@ class AppViewModel(
             SharingStarted.WhileSubscribed(5000L),
             emptyList(),
         )
+
+    val isFeedLoading: StateFlow<Boolean> = combine(
+        approvedVideosRemote,
+        myVideos,
+        feedVideos,
+    ) { approvedState, myState, merged ->
+        merged.isEmpty() && (approvedState is UiState.Loading || myState is UiState.Loading)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
     val paginatedFeedSlice: StateFlow<PaginatedFeedSlice> = combine(feedVideos, _feedPageCount) { all, pageCount ->
         FeedAndSocialHelpers.deduplicateAndPaginateVideos(
@@ -375,9 +438,13 @@ class AppViewModel(
     val likedVideoIds: StateFlow<Set<String>> =
         combine(
             repository.observeMyLikes(currentUserId).unwrapFirestoreUiState("Failed to load likes"),
+            _serverLikedVideoIds,
             _optimisticLikedOverrides,
-        ) { st, overrides ->
-            val remote = (st as? UiState.Success)?.data.orEmpty()
+        ) { st, serverLikes, overrides ->
+            val remote = when (st) {
+                is UiState.Success -> if (serverLikes != null && st.data.isEmpty() && serverLikes.isNotEmpty()) serverLikes else st.data
+                else -> serverLikes.orEmpty()
+            }
             if (overrides.isEmpty()) {
                 remote
             } else {
@@ -744,6 +811,12 @@ class AppViewModel(
             .combine(MutableStateFlow(Unit)) { st, _ -> (st as? UiState.Success)?.data.orEmpty() }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val eligibleInterstitialAds: StateFlow<List<AdRecord>> =
+        combine(approvedAds, ownerAds, ownerMedia) { publicAds, allOwnerAds, mediaList ->
+            val merged = (publicAds + allOwnerAds).associateBy { it.id }.values.toList()
+            com.example.ui.util.OwnerAdPlaybackHelper.resolveEligibleAds(merged, mediaList)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     val ownerDeleteLogs: StateFlow<List<OwnerDeleteLogRecord>> =
         (if (isVerifiedOwner) repository.observeOwnerDeleteLogs() else MutableStateFlow(emptyList()))
             .unwrapFirestoreUiState("Failed to load delete history")
@@ -876,6 +949,8 @@ class AppViewModel(
                 email = currentUserEmail,
                 displayName = currentUserDisplayName,
             )
+            repository.fetchMyLikesFromServer(currentUserId)
+                .onSuccess { _serverLikedVideoIds.value = it }
         }
     }
 
@@ -1040,7 +1115,6 @@ class AppViewModel(
         val targetLiked = !wasLiked
         val currentVideo = feedVideos.value.firstOrNull { it.id == videoId }
             ?: (myVideos.value as? UiState.Success)?.data?.firstOrNull { it.id == videoId }
-        val isApproved = currentVideo?.status == "approved"
         val currentCount = (currentVideo?.likesCount ?: 0L).coerceAtLeast(0L)
         val optimisticCount = (currentCount + if (targetLiked) 1L else -1L).coerceAtLeast(0L)
 
@@ -1049,8 +1123,27 @@ class AppViewModel(
 
         viewModelScope.launch {
             try {
-                val res = repository.toggleLike(videoId, wasLiked, updateCounter = isApproved)
-                if (res.isFailure) {
+                val res = repository.toggleLike(videoId, wasLiked, updateCounter = true)
+                if (res.isSuccess) {
+                    val confirmed = res.getOrNull()
+                    if (confirmed != null) {
+                        val existingSnap = _serverEngagementCounts.value[videoId]
+                            ?: com.example.ui.util.VideoEngagementSnapshot(
+                                likesCount = confirmed,
+                                commentsCount = currentVideo?.commentsCount ?: 0L,
+                                savesCount = currentVideo?.savesCount ?: 0L,
+                                sharesCount = currentVideo?.sharesCount ?: 0L,
+                                viewsCount = currentVideo?.viewsCount ?: 0L,
+                            )
+                        _serverEngagementCounts.value = _serverEngagementCounts.value + (videoId to existingSnap.copy(likesCount = confirmed))
+                        _serverLikedVideoIds.value = (_serverLikedVideoIds.value ?: likedVideoIds.value).let { set ->
+                            if (targetLiked) set + videoId else set - videoId
+                        }
+                        _optimisticLikeCounts.value = _optimisticLikeCounts.value - videoId
+                        _optimisticLikedOverrides.value = _optimisticLikedOverrides.value - videoId
+                    }
+                    refreshFeedEngagement(listOf(videoId))
+                } else {
                     _optimisticLikedOverrides.value = _optimisticLikedOverrides.value - videoId
                     _optimisticLikeCounts.value = _optimisticLikeCounts.value - videoId
                     showToast(res.exceptionOrNull()?.localizedMessage ?: "Failed to update like")
@@ -1125,8 +1218,10 @@ class AppViewModel(
         val prevDelta = prevEntry?.second ?: 0L
         _optimisticCommentDeltas.value = _optimisticCommentDeltas.value + (videoId to (baseCount to (prevDelta - 1L)))
         viewModelScope.launch {
-            val res = repository.deleteComment(commentId, videoId, updateCounter = isApproved)
+            val res = repository.deleteComment(commentId, videoId, updateCounter = true)
             if (res.isSuccess) {
+                _optimisticCommentDeltas.value = _optimisticCommentDeltas.value - videoId
+                refreshFeedEngagement(listOf(videoId))
                 showToast("Comment deleted")
             } else {
                 _comments.value = previous
@@ -1183,9 +1278,11 @@ class AppViewModel(
                 displayName = display,
                 body = clean,
                 parentCommentId = parentCommentId,
-                updateCounter = isApproved,
+                updateCounter = true,
             )
             if (res.isSuccess) {
+                _optimisticCommentDeltas.value = _optimisticCommentDeltas.value - videoId
+                refreshFeedEngagement(listOf(videoId))
                 showToast("Comment posted")
             } else {
                 _comments.value = _comments.value.filterNot { it.id == tempId }
@@ -1398,14 +1495,15 @@ class AppViewModel(
             status = UploadStepStatus.RUNNING,
             detail = "Checking selected $label…",
         )
+        val needsCompress = com.example.ui.util.VideoCompressor.needsCompression(sizeBytes)
         _uploadState.value = UploadState.Uploading(
             progress = 0f,
-            stage = "Step 1 OK · Preparing direct $label upload…",
+            stage = if (needsCompress) "Compressing video… 0%" else "Step 1 OK · Preparing direct $label upload…",
             bytesTransferred = 0L,
             totalBytes = sizeBytes.coerceAtLeast(0L),
         )
         _videoTelemetry.value = _videoTelemetry.value.copy(
-            lastUploadStatus = "Uploading $label…",
+            lastUploadStatus = if (needsCompress) "Compressing video…" else "Uploading $label…",
         )
         viewModelScope.launch {
             try {
@@ -1487,7 +1585,12 @@ class AppViewModel(
                         detail = "Document ID: ${outcome.videoId}",
                     )
                     _selectedMusicForUpload.value = null
+                    outcome.createdVideo?.let { created ->
+                        _recentlyUploadedVideos.value = listOf(created) +
+                            _recentlyUploadedVideos.value.filterNot { it.id == created.id }
+                    }
                     refreshProfileVideos()
+                    val isAutoApproved = outcome.status.equals("approved", ignoreCase = true)
                     _uploadState.value = UploadState.Success(
                         videoId = outcome.videoId,
                         storageSynced = outcome.storageSynced,
@@ -1495,11 +1598,13 @@ class AppViewModel(
                         copyrightFlagged = outcome.copyrightFlagged,
                         copyrightMessage = outcome.copyrightMessage,
                         copyrightClaimId = outcome.copyrightClaimId,
+                        status = outcome.status,
                     )
                     val statusText = when {
                         outcome.copyrightFlagged -> "Copyright Claim - Under Review · ID: ${outcome.videoId}"
+                        outcome.storageSynced && isAutoApproved -> "Upload successful · APPROVED & live on Home · ID: ${outcome.videoId}"
                         outcome.storageSynced -> "Upload successful · pending Owner approval · ID: ${outcome.videoId}"
-                        else -> "Saved metadata only — NOT uploaded to cloud (pending) · ID: ${outcome.videoId}"
+                        else -> "Saved metadata only — NOT uploaded to cloud (${outcome.status}) · ID: ${outcome.videoId}"
                     }
                     _videoTelemetry.value = _videoTelemetry.value.copy(
                         uploadedThisSession = outcome.storageSynced,
@@ -1508,17 +1613,27 @@ class AppViewModel(
                     showToast(
                         when {
                             outcome.copyrightFlagged -> "Copyright Claim - Under Review. Video is NOT public."
-                            outcome.storageSynced -> "Upload successful"
+                            outcome.storageSynced && isAutoApproved -> "Uploaded & live on Home"
+                            outcome.storageSynced -> "Upload successful · visible in your Profile"
                             else -> "Saved metadata only — NOT uploaded to cloud."
                         }
                     )
                 } else {
                     val thrown = res.exceptionOrNull()
-                    val err = thrown?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed. Please check connection and try again.") }
-                        ?: "Upload failed. Please check connection and try again."
+                    val isTooBig = com.example.ui.util.VideoCompressor.isCloudinarySizeLimitError(thrown)
+                    val err = if (isTooBig) {
+                        com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                    } else {
+                        thrown?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed. Please check connection and try again.") }
+                            ?: "Upload failed. Please check connection and try again."
+                    }
                     val currentLog = _uploadStepLog.value
-                    val code = currentLog.errorCode.ifBlank { extractUploadErrorCode(thrown) }
-                    val failStep = currentLog.failedStep ?: 3
+                    val code = if (isTooBig) {
+                        com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE
+                    } else {
+                        currentLog.errorCode.ifBlank { extractUploadErrorCode(thrown) }
+                    }
+                    val failStep = if (isTooBig) 2 else (currentLog.failedStep ?: 3)
                     UploadCrashLogStore.saveStepSync(
                         context = appContext,
                         stepNumber = failStep,
@@ -1543,18 +1658,27 @@ class AppViewModel(
                         errorCode = code,
                     )
                     _videoTelemetry.value = _videoTelemetry.value.copy(
-                        lastUploadStatus = "Upload failed (Step $failStep [$code]): $err",
+                        lastUploadStatus = if (isTooBig) err else "Upload failed (Step $failStep [$code]): $err",
                         errorMessage = err,
                     )
-                    showToast("Step $failStep failed ($code)")
+                    showToast(if (isTooBig) err else "Step $failStep failed ($code)")
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                val err = MediaPickerHelper.formatUploadThrowable(t, "Unexpected upload error.")
-                val code = extractUploadErrorCode(t)
+                val isTooBig = com.example.ui.util.VideoCompressor.isCloudinarySizeLimitError(t)
+                val err = if (isTooBig) {
+                    com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                } else {
+                    MediaPickerHelper.formatUploadThrowable(t, "Unexpected upload error.")
+                }
+                val code = if (isTooBig) {
+                    com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE
+                } else {
+                    extractUploadErrorCode(t)
+                }
                 val currentLog = _uploadStepLog.value
-                val failStep = currentLog.failedStep ?: 3
+                val failStep = if (isTooBig) 2 else (currentLog.failedStep ?: 3)
                 UploadCrashLogStore.saveStepSync(
                     context = appContext,
                     stepNumber = failStep,
@@ -1579,10 +1703,10 @@ class AppViewModel(
                     errorCode = code,
                 )
                 _videoTelemetry.value = _videoTelemetry.value.copy(
-                    lastUploadStatus = "Upload failed (Step $failStep [$code]): $err",
+                    lastUploadStatus = if (isTooBig) err else "Upload failed (Step $failStep [$code]): $err",
                     errorMessage = err,
                 )
-                showToast("Step $failStep failed ($code)")
+                showToast(if (isTooBig) err else "Step $failStep failed ($code)")
             }
         }
     }
@@ -1646,6 +1770,12 @@ class AppViewModel(
                 rejectionReason = reason,
                 creatorUserId = video.userId,
             )
+            if (res.isSuccess) {
+                _recentlyUploadedVideos.value = _recentlyUploadedVideos.value.map { item ->
+                    if (item.id == video.id) item.copy(status = newStatus, rejectionReason = reason) else item
+                }
+                refreshProfileVideos()
+            }
             showToast(
                 if (res.isSuccess) "Video status updated to $newStatus & creator notified"
                 else res.exceptionOrNull()?.localizedMessage ?: "Moderation failed"
@@ -2065,14 +2195,23 @@ class AppViewModel(
                     )
                     onComplete(true, outcome.mediaId, outcome.storageSynced)
                 } else {
-                    val msg = res.exceptionOrNull()?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed.") } ?: "Upload failed."
+                    val err = res.exceptionOrNull()
+                    val msg = if (com.example.ui.util.VideoCompressor.isCloudinarySizeLimitError(err)) {
+                        com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                    } else {
+                        err?.let { MediaPickerHelper.formatUploadThrowable(it, "Upload failed.") } ?: "Upload failed."
+                    }
                     showToast(msg)
                     onComplete(false, msg, false)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                val msg = MediaPickerHelper.formatUploadThrowable(t, "Upload failed.")
+                val msg = if (com.example.ui.util.VideoCompressor.isCloudinarySizeLimitError(t)) {
+                    com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                } else {
+                    MediaPickerHelper.formatUploadThrowable(t, "Upload failed.")
+                }
                 showToast(msg)
                 onComplete(false, msg, false)
             }
@@ -2165,6 +2304,96 @@ class AppViewModel(
         viewModelScope.launch {
             val res = repository.restoreAdCampaign(ad, todayDateLabel())
             showToast(if (res.isSuccess) "Campaign restored as PAUSED" else res.exceptionOrNull()?.localizedMessage ?: "Restore failed")
+        }
+    }
+
+    fun uploadAndCreateOwnerAd(
+        title: String,
+        targetUrl: String,
+        startDate: String,
+        endDate: String,
+        localUriString: String,
+        mimeType: String,
+        fileName: String,
+        sizeBytes: Long,
+        context: Context?,
+        onProgress: (Float?, String) -> Unit = { _, _ -> },
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        if (!isVerifiedOwner) {
+            onComplete(false, "Owner authorization required.")
+            return
+        }
+        val appContext = context?.applicationContext
+        viewModelScope.launch {
+            try {
+                val res = repository.createOwnerAd(
+                    title = title,
+                    targetUrl = targetUrl,
+                    startDate = startDate,
+                    endDate = endDate,
+                    localUriString = localUriString,
+                    mimeType = mimeType,
+                    fileName = fileName,
+                    sizeBytes = sizeBytes,
+                    appContext = appContext,
+                    onProgress = onProgress,
+                )
+                if (res.isSuccess) {
+                    showToast("Ad uploaded & set ACTIVE!")
+                    onComplete(true, "Ad uploaded & set ACTIVE!")
+                } else {
+                    val msg = res.exceptionOrNull()?.message ?: "Ad upload failed."
+                    showToast(msg)
+                    onComplete(false, msg)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = com.example.ui.util.MediaPickerHelper.formatUploadThrowable(t, "Ad upload failed.")
+                showToast(msg)
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun toggleOwnerAdActive(ad: AdRecord, active: Boolean) {
+        if (!isVerifiedOwner) {
+            showToast("Owner authorization required.")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.toggleOwnerAdActive(ad, active)
+            showToast(if (res.isSuccess) "Ad ${if (active) "activated" else "paused"}" else res.exceptionOrNull()?.localizedMessage ?: "Update failed")
+        }
+    }
+
+    fun deleteOwnerAd(ad: AdRecord) {
+        if (!isVerifiedOwner) {
+            showToast("Owner authorization required.")
+            return
+        }
+        viewModelScope.launch {
+            val res = repository.deleteOwnerAd(ad, todayDateLabel())
+            showToast(if (res.isSuccess) "Ad deleted & logged" else res.exceptionOrNull()?.localizedMessage ?: "Delete failed")
+        }
+    }
+
+    fun recordAdImpression(ad: AdRecord) {
+        viewModelScope.launch {
+            repository.recordAdEvent(ad.id, "impression", ad.impressions)
+        }
+    }
+
+    fun recordAdClick(ad: AdRecord) {
+        viewModelScope.launch {
+            repository.recordAdEvent(ad.id, "click", ad.clicks)
+        }
+    }
+
+    fun recordAdSkip(ad: AdRecord) {
+        viewModelScope.launch {
+            repository.recordAdEvent(ad.id, "skip", ad.skipCount)
         }
     }
 

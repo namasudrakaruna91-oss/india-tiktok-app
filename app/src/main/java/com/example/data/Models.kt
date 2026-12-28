@@ -308,6 +308,11 @@ data class AdRecord(
     val endDate: String = "",
     val dailyLimit: Long = 0L,
     val totalLimit: Long = 0L,
+    val mediaUrl: String = "",
+    val mediaType: String = "", // video or image
+    val thumbnailUrl: String = "",
+    val publicId: String = "",
+    val ownerMediaId: String = "",
     val deleted: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,

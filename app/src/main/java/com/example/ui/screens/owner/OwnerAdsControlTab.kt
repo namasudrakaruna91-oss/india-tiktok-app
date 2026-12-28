@@ -1,9 +1,13 @@
 package com.example.ui.screens.owner
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,15 +15,25 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -34,12 +48,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.data.AdRecord
 import com.example.data.OwnerControlConfigRecord
 import com.example.data.OwnerSystemPolicies
@@ -57,8 +76,14 @@ import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
+import com.example.ui.util.MediaPickerHelper
+import com.example.ui.util.OwnerAdPlaybackHelper
+import com.example.ui.util.ResolvedMediaMeta
+import com.example.ui.util.VideoCompressor
 import com.example.ui.viewmodel.AppViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun OwnerAdsControlTab(vm: AppViewModel) {
@@ -88,6 +113,65 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
     var confirmBulkDelete by remember { mutableStateOf(false) }
     var extendTarget by remember { mutableStateOf<AdRecord?>(null) }
     var extendEndDate by remember { mutableStateOf("") }
+    var deleteTarget by remember { mutableStateOf<AdRecord?>(null) }
+
+    // Upload New Ad dialog state
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var showUploadAdDialog by remember { mutableStateOf(false) }
+    var uploadTitle by remember { mutableStateOf("") }
+    var uploadTargetUrl by remember { mutableStateOf("") }
+    var uploadStartDate by remember { mutableStateOf(OwnerAdPlaybackHelper.todayIsoDate()) }
+    var uploadEndDate by remember { mutableStateOf("") }
+    var uploadMeta by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
+    var uploadInProgress by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf<Float?>(null) }
+    var uploadStageLabel by remember { mutableStateOf("") }
+    var uploadErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun handlePickedAdUri(uri: android.net.Uri, sourceLabel: String) {
+        uploadErrorMsg = null
+        scope.launch {
+            try {
+                val detectedMime = context.contentResolver.getType(uri).orEmpty()
+                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
+                    context = context,
+                    uri = uri,
+                    fallbackMime = detectedMime,
+                    sourceLabel = sourceLabel,
+                    readDuration = detectedMime.startsWith("video/"),
+                )
+                val isImg = meta.mimeType.trim().lowercase().startsWith("image/") ||
+                    MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)
+                val isVid = meta.mimeType.trim().lowercase().startsWith("video/") ||
+                    MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName)
+                if (!isImg && !isVid) {
+                    uploadErrorMsg = "Please choose a supported video or image file."
+                    return@launch
+                }
+                uploadMeta = meta
+                if (uploadTitle.isBlank()) {
+                    uploadTitle = meta.fileName.substringBeforeLast('.').take(100)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                uploadErrorMsg = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected file.")
+            }
+        }
+    }
+
+    val adVisualPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) handlePickedAdUri(uri, "Gallery")
+    }
+
+    val adOpenDocLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handlePickedAdUri(uri, "Files")
+    }
 
     // Live interactive Skip button timer preview (verifies 1s/2s/3s skip rule directly inside Owner Console)
     var previewRunning by remember { mutableStateOf(false) }
@@ -450,8 +534,29 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
         item {
             Spacer(Modifier.height(4.dp))
             Text("Campaign Manager (${visibleAds.size} campaigns · No app cap)", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = {
+                    uploadErrorMsg = null
+                    uploadStageLabel = ""
+                    uploadProgress = null
+                    if (uploadStartDate.isBlank()) uploadStartDate = OwnerAdPlaybackHelper.todayIsoDate()
+                    showUploadAdDialog = true
+                },
+                enabled = vm.isVerifiedOwner && !uploadInProgress,
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("owner_upload_new_ad_button"),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, tint = NoirTextPrimary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Upload New Ad", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = NoirTextPrimary)
+            }
             if (visibleAds.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     OutlinedButton(
                         onClick = {
                             val chosen = visibleAds.filter { it.id in selectedAdIds }
@@ -472,10 +577,13 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
             }
         }
         if (visibleAds.isEmpty()) {
-            item { Text("No advertiser campaigns currently listed.", color = NoirTextMuted, style = MaterialTheme.typography.bodySmall) }
+            item { Text("No advertiser campaigns currently listed. Tap \"+ Upload New Ad\" above to add one.", color = NoirTextMuted, style = MaterialTheme.typography.bodySmall) }
         } else {
             items(visibleAds, key = { it.id }) { ad ->
                 val checked = ad.id in selectedAdIds
+                val isActive = ad.campaignStatus.equals("active", ignoreCase = true) && ad.status.equals("approved", ignoreCase = true)
+                val thumbUrl = remember(ad, media) { OwnerAdPlaybackHelper.resolveAdThumbnailUrl(ad, media) }
+                val mediaKind = remember(ad, media) { OwnerAdPlaybackHelper.resolveAdMediaType(ad, media) }
                 Surface(color = NoirSurfaceElevated, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, if (checked) CrimsonPrimary else NoirBorder), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,10 +594,79 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
                                 },
                                 colors = CheckboxDefaults.colors(checkedColor = CrimsonPrimary),
                             )
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(NoirBackground),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (thumbUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = thumbUrl,
+                                        contentDescription = ad.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.size(56.dp),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (mediaKind == "image") Icons.Filled.Image else Icons.Filled.Videocam,
+                                        contentDescription = mediaKind,
+                                        tint = NoirTextMuted,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(ad.title, style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(ad.title, style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary, modifier = Modifier.weight(1f, fill = false))
+                                    Surface(color = InfoBlue.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+                                        Text(
+                                            mediaKind.uppercase(),
+                                            color = InfoBlue,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
                                 Text("Budget: ₹${ad.budgetInr.toInt()} · Approval: ${ad.status.uppercase()} · State: ${ad.campaignStatus.uppercase()}", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
-                                Text("Impr: ${ad.impressions} · Clicks: ${ad.clicks} · Skips: ${ad.skipCount}${if (ad.endDate.isNotBlank()) " · End: ${ad.endDate}" else ""}", style = MaterialTheme.typography.labelSmall, color = InfoBlue)
+                                Text(
+                                    "Impr: ${ad.impressions} · Clicks: ${ad.clicks} · Skips: ${ad.skipCount}" +
+                                        (if (ad.startDate.isNotBlank()) " · Start: ${ad.startDate}" else "") +
+                                        (if (ad.endDate.isNotBlank()) " · End: ${ad.endDate}" else ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InfoBlue,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Switch(
+                                    checked = isActive,
+                                    enabled = vm.isVerifiedOwner,
+                                    onCheckedChange = { nextActive -> vm.toggleOwnerAdActive(ad, nextActive) },
+                                    colors = SwitchDefaults.colors(checkedTrackColor = SuccessGreen),
+                                    modifier = Modifier.testTag("owner_ad_active_switch_${ad.id}"),
+                                )
+                                Text(
+                                    if (isActive) "Active ON" else "Active OFF",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isActive) SuccessGreen else NoirTextSecondary,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { deleteTarget = ad },
+                                enabled = vm.isVerifiedOwner,
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.height(48.dp).testTag("owner_ad_delete_button_${ad.id}"),
+                            ) {
+                                Icon(Icons.Filled.Delete, contentDescription = "Delete ad", tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Delete", color = CrimsonPrimary)
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -530,6 +707,259 @@ fun OwnerAdsControlTab(vm: AppViewModel) {
                 }
             }
         }
+    }
+
+    if (showUploadAdDialog) {
+        val pickedIsVideo = uploadMeta?.let {
+            it.mimeType.lowercase().startsWith("video/") || MediaPickerHelper.isSupportedVideo(it.mimeType, it.fileName)
+        } ?: false
+        val willAutoCompress = pickedIsVideo && VideoCompressor.needsCompression(uploadMeta?.sizeBytes ?: 0L)
+
+        AlertDialog(
+            onDismissRequest = { if (!uploadInProgress) showUploadAdDialog = false },
+            containerColor = NoirSurfaceElevated,
+            title = { Text("Upload New Ad", color = NoirTextPrimary) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Pick a video or image from your phone. Videos over 90 MB are automatically compressed to 720p H.264 before upload.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NoirTextSecondary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                if (MediaPickerHelper.isSystemPhotoPickerAvailable(context)) {
+                                    MediaPickerHelper.safeLaunchPicker(
+                                        action = {
+                                            adVisualPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                            )
+                                        },
+                                        onError = { err -> uploadErrorMsg = err },
+                                        fallbackAction = {
+                                            adOpenDocLauncher.launch(arrayOf("video/*", "image/*"))
+                                        },
+                                    )
+                                } else {
+                                    adOpenDocLauncher.launch(arrayOf("video/*", "image/*"))
+                                }
+                            },
+                            enabled = !uploadInProgress,
+                            border = BorderStroke(1.dp, InfoBlue),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_ad_pick_media_button"),
+                        ) { Text("Gallery", color = InfoBlue) }
+                        OutlinedButton(
+                            onClick = { adOpenDocLauncher.launch(arrayOf("video/*", "image/*")) },
+                            enabled = !uploadInProgress,
+                            border = BorderStroke(1.dp, NoirBorder),
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("owner_ad_pick_files_button"),
+                        ) { Text("Files", color = NoirTextPrimary) }
+                    }
+
+                    uploadMeta?.let { meta ->
+                        Surface(
+                            color = NoirBackground,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val sizeMb = if (meta.sizeBytes > 0L) String.format(java.util.Locale.US, "%.1f MB", meta.sizeBytes / (1024.0 * 1024.0)) else "size unknown"
+                                Text("Selected: ${meta.fileName} ($sizeMb)", style = MaterialTheme.typography.labelLarge, color = SuccessGreen)
+                                Text("Type: ${if (pickedIsVideo) "Video" else "Image"} · ${meta.sourceLabel}", style = MaterialTheme.typography.bodySmall, color = NoirTextSecondary)
+                            }
+                        }
+                    }
+
+                    if (willAutoCompress) {
+                        Surface(
+                            color = WarningAmber.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, WarningAmber),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                "This video is over 90 MB. It will be compressed automatically to 720p H.264 before uploading.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WarningAmber,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    NoirInputField(
+                        value = uploadTitle,
+                        onValueChange = { uploadTitle = it.take(100) },
+                        labelText = "Ad Title (required)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_ad_title_input"),
+                    )
+                    NoirInputField(
+                        value = uploadTargetUrl,
+                        onValueChange = { uploadTargetUrl = it },
+                        labelText = "Link to open on click (optional, https://...)",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("owner_ad_url_input"),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        NoirInputField(
+                            value = uploadStartDate,
+                            onValueChange = { uploadStartDate = it },
+                            labelText = "Start Date (YYYY-MM-DD)",
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("owner_ad_start_date_input"),
+                        )
+                        NoirInputField(
+                            value = uploadEndDate,
+                            onValueChange = { uploadEndDate = it },
+                            labelText = "End Date (optional)",
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("owner_ad_end_date_input"),
+                        )
+                    }
+
+                    if (uploadInProgress) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            val prog = uploadProgress
+                            if (prog != null) {
+                                LinearProgressIndicator(
+                                    progress = { prog.coerceIn(0f, 1f) },
+                                    color = CrimsonPrimary,
+                                    trackColor = NoirBorder,
+                                    modifier = Modifier.fillMaxWidth().testTag("owner_ad_upload_progress"),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = CrimsonPrimary,
+                                    trackColor = NoirBorder,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Text(
+                                uploadStageLabel.ifBlank { "Uploading ad…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InfoBlue,
+                            )
+                        }
+                    }
+
+                    uploadErrorMsg?.let { err ->
+                        val isTooBig = err.contains("Video too big", ignoreCase = true)
+                        Surface(
+                            color = (if (isTooBig) WarningAmber else CrimsonPrimary).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (isTooBig) WarningAmber else CrimsonPrimary),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isTooBig) WarningAmber else CrimsonPrimary,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val meta = uploadMeta
+                        if (meta == null) {
+                            uploadErrorMsg = "Please choose a video or image first."
+                            return@Button
+                        }
+                        if (uploadTitle.trim().length < 2) {
+                            uploadErrorMsg = "Please enter an ad title (at least 2 characters)."
+                            return@Button
+                        }
+                        uploadErrorMsg = null
+                        uploadInProgress = true
+                        uploadProgress = 0f
+                        uploadStageLabel = if (pickedIsVideo && VideoCompressor.needsCompression(meta.sizeBytes)) {
+                            "Compressing video… 0%"
+                        } else {
+                            "Starting upload…"
+                        }
+                        vm.uploadAndCreateOwnerAd(
+                            title = uploadTitle,
+                            targetUrl = uploadTargetUrl,
+                            startDate = uploadStartDate,
+                            endDate = uploadEndDate,
+                            localUriString = meta.uri.toString(),
+                            mimeType = meta.mimeType,
+                            fileName = meta.fileName,
+                            sizeBytes = meta.sizeBytes,
+                            context = context,
+                            onProgress = { frac, stage ->
+                                uploadProgress = frac
+                                uploadStageLabel = stage
+                            },
+                            onComplete = { ok, message ->
+                                uploadInProgress = false
+                                if (ok) {
+                                    uploadTitle = ""
+                                    uploadTargetUrl = ""
+                                    uploadStartDate = OwnerAdPlaybackHelper.todayIsoDate()
+                                    uploadEndDate = ""
+                                    uploadMeta = null
+                                    uploadProgress = null
+                                    uploadStageLabel = ""
+                                    showUploadAdDialog = false
+                                } else {
+                                    uploadErrorMsg = message
+                                }
+                            },
+                        )
+                    },
+                    enabled = !uploadInProgress,
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.height(48.dp).testTag("owner_ad_submit_button"),
+                ) { Text(if (uploadInProgress) "Uploading…" else "Upload & Activate Ad", color = NoirTextPrimary) }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!uploadInProgress) showUploadAdDialog = false },
+                    enabled = !uploadInProgress,
+                    modifier = Modifier.height(48.dp),
+                ) { Text("Cancel", color = NoirTextSecondary) }
+            },
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = NoirSurfaceElevated,
+            title = { Text("Delete Ad?", color = CrimsonPrimary) },
+            text = {
+                Text(
+                    "\"${target.title}\" will be stopped, removed from active ad playback, and soft-deleted (recoverable in Delete logs).",
+                    color = NoirTextSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.deleteOwnerAd(target)
+                        deleteTarget = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                    modifier = Modifier.height(48.dp),
+                ) { Text("Delete", color = NoirTextPrimary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }, modifier = Modifier.height(48.dp)) {
+                    Text("Cancel", color = NoirTextSecondary)
+                }
+            },
+        )
     }
 
     if (confirmBulkDelete) {

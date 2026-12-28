@@ -13,6 +13,15 @@ data class CreatorStats(
     val totalViews: Long = 0L,
 )
 
+data class VideoEngagementSnapshot(
+    val likesCount: Long = 0L,
+    val commentsCount: Long = 0L,
+    val savesCount: Long = 0L,
+    val sharesCount: Long = 0L,
+    val viewsCount: Long = 0L,
+    val actualCommentsCount: Long? = null,
+)
+
 data class ThreadedComment(
     val comment: CommentRecord,
     val replies: List<CommentRecord> = emptyList(),
@@ -191,6 +200,49 @@ object FeedAndSocialHelpers {
         }
         return byId.values.sortedWith(
             compareByDescending<VideoRecord> { it.createdAt?.toDate()?.time ?: 0L }
+                .thenByDescending { it.id },
+        )
+    }
+
+    /**
+     * Merges Firestore-delivered videos with locally confirmed recent uploads so newly created
+     * videos appear instantly in Profile and Home even before the snapshot listener reconnects.
+     * Remote documents take precedence whenever the same ID exists in both lists.
+     */
+    fun mergeWithRecentUploads(
+        remoteVideos: List<VideoRecord>,
+        recentUploads: List<VideoRecord>,
+    ): List<VideoRecord> {
+        if (recentUploads.isEmpty()) return remoteVideos
+        val byId = LinkedHashMap<String, VideoRecord>()
+        remoteVideos.forEach { v -> if (v.id.isNotBlank()) byId[v.id] = v }
+        recentUploads.forEach { v ->
+            if (v.id.isNotBlank() && !byId.containsKey(v.id)) {
+                byId[v.id] = v
+            }
+        }
+        return byId.values.sortedWith(
+            compareByDescending<VideoRecord> { it.createdAt?.toDate()?.time ?: 0L }
+                .thenByDescending { it.id },
+        )
+    }
+
+    /**
+     * Sorts moderation queue items with pending uploads first, followed by approved, draft,
+     * rejected, and removed items (newest first within each group).
+     */
+    fun sortModerationVideosPendingFirst(videos: List<VideoRecord>): List<VideoRecord> {
+        fun priority(status: String): Int = when (status.trim().lowercase()) {
+            "pending" -> 0
+            "approved" -> 1
+            "draft" -> 2
+            "rejected" -> 3
+            "removed" -> 4
+            else -> 5
+        }
+        return videos.sortedWith(
+            compareBy<VideoRecord> { priority(it.status) }
+                .thenByDescending { it.createdAt?.toDate()?.time ?: 0L }
                 .thenByDescending { it.id },
         )
     }
@@ -384,6 +436,63 @@ object FeedAndSocialHelpers {
                 (delta < 0L && video.commentsCount <= (baseline + delta).coerceAtLeast(0L))
             if (alreadySynced) video
             else video.copy(commentsCount = (baseline + delta).coerceAtLeast(0L))
+        }
+    }
+
+    /**
+     * Guarantees the displayed like count is always >= 0, and at least 1 when this signed-in
+     * user's Likes/{videoId}_{uid} record genuinely exists in Firestore (red heart pressed).
+     */
+    fun resolveDisplayLikesCount(videoLikesCount: Long, isLikedByMe: Boolean): Long {
+        val base = videoLikesCount.coerceAtLeast(0L)
+        return if (isLikedByMe) maxOf(base, 1L) else base
+    }
+
+    /**
+     * Guarantees the displayed comment count is always >= 0 and never lower than the real
+     * count fetched from the Comments collection.
+     */
+    fun resolveDisplayCommentsCount(videoCommentsCount: Long, actualCommentsCount: Long?): Long {
+        val base = videoCommentsCount.coerceAtLeast(0L)
+        val actual = (actualCommentsCount ?: 0L).coerceAtLeast(0L)
+        return maxOf(base, actual)
+    }
+
+    /**
+     * Applies freshly fetched server engagement counts (Videos doc + Comments collection count)
+     * and the user's persisted liked state so reopening the app always displays accurate numbers.
+     */
+    fun applyServerEngagementCounts(
+        videos: List<VideoRecord>,
+        likedVideoIds: Set<String>,
+        serverCounts: Map<String, VideoEngagementSnapshot>,
+    ): List<VideoRecord> {
+        if (videos.isEmpty()) return videos
+        return videos.map { video ->
+            val snap = serverCounts[video.id]
+            val rawLikes = (snap?.likesCount ?: video.likesCount).coerceAtLeast(0L)
+            val rawComments = (snap?.commentsCount ?: video.commentsCount).coerceAtLeast(0L)
+            val rawSaves = (snap?.savesCount ?: video.savesCount).coerceAtLeast(0L)
+            val rawShares = (snap?.sharesCount ?: video.sharesCount).coerceAtLeast(0L)
+            val rawViews = maxOf(video.viewsCount.coerceAtLeast(0L), (snap?.viewsCount ?: 0L).coerceAtLeast(0L))
+            val nextLikes = resolveDisplayLikesCount(rawLikes, video.id in likedVideoIds)
+            val nextComments = resolveDisplayCommentsCount(rawComments, snap?.actualCommentsCount)
+            if (nextLikes == video.likesCount &&
+                nextComments == video.commentsCount &&
+                rawSaves == video.savesCount &&
+                rawShares == video.sharesCount &&
+                rawViews == video.viewsCount
+            ) {
+                video
+            } else {
+                video.copy(
+                    likesCount = nextLikes,
+                    commentsCount = nextComments,
+                    savesCount = rawSaves,
+                    sharesCount = rawShares,
+                    viewsCount = rawViews,
+                )
+            }
         }
     }
 

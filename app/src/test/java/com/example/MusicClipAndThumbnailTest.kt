@@ -207,4 +207,59 @@ class MusicClipAndThumbnailTest {
         assertEquals(listOf("v_my_pending", "v_both", "v_other_approved"), merged.map { it.id })
         assertEquals("approved", merged.first { it.id == "v_both" }.status)
     }
+
+    @Test
+    fun mergeWithRecentUploadsShowsNewUploadImmediatelyAndPrefersRemoteDoc() {
+        val remoteOld = VideoRecord(
+            id = "v_old",
+            userId = "u1",
+            status = "approved",
+            createdAt = Timestamp(100L, 0),
+        )
+        val remoteUpdated = VideoRecord(
+            id = "v_new",
+            userId = "u1",
+            status = "approved",
+            caption = "Confirmed by Firestore",
+            createdAt = Timestamp(200L, 0),
+        )
+        val localPending = remoteUpdated.copy(status = "pending", caption = "Optimistic local copy")
+        val localNotYetSynced = VideoRecord(
+            id = "v_fresh",
+            userId = "u1",
+            status = "pending",
+            caption = "Just uploaded",
+            createdAt = Timestamp(300L, 0),
+        )
+
+        val merged = FeedAndSocialHelpers.mergeWithRecentUploads(
+            remoteVideos = listOf(remoteOld, remoteUpdated),
+            recentUploads = listOf(localPending, localNotYetSynced),
+        )
+        assertEquals(listOf("v_fresh", "v_new", "v_old"), merged.map { it.id })
+        assertEquals("approved", merged.first { it.id == "v_new" }.status)
+        assertEquals("Confirmed by Firestore", merged.first { it.id == "v_new" }.caption)
+
+        // Feed also shows v_fresh immediately with zero demo videos
+        val feed = FeedAndSocialHelpers.mergeForYouFeed(
+            approvedVideos = listOf(remoteOld, remoteUpdated),
+            myVideos = merged,
+            currentUserId = "u1",
+        )
+        assertEquals(listOf("v_fresh", "v_new", "v_old"), feed.map { it.id })
+    }
+
+    @Test
+    fun moderationQueueSortsPendingVideosFirstNewestFirst() {
+        val approved = VideoRecord(id = "a1", status = "approved", createdAt = Timestamp(500L, 0))
+        val pendingOlder = VideoRecord(id = "p1", status = "pending", createdAt = Timestamp(100L, 0))
+        val pendingNewer = VideoRecord(id = "p2", status = "pending", createdAt = Timestamp(300L, 0))
+        val rejected = VideoRecord(id = "r1", status = "rejected", createdAt = Timestamp(400L, 0))
+        val removed = VideoRecord(id = "x1", status = "removed", createdAt = Timestamp(600L, 0))
+
+        val sorted = FeedAndSocialHelpers.sortModerationVideosPendingFirst(
+            listOf(approved, removed, pendingOlder, rejected, pendingNewer)
+        )
+        assertEquals(listOf("p2", "p1", "a1", "r1", "x1"), sorted.map { it.id })
+    }
 }

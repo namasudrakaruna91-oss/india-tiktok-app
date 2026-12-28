@@ -108,7 +108,7 @@ function escapeHtml(str) {
 }
 
 function formatCount(n) {
-  const num = Number(n) || 0;
+  const num = Math.max(0, Number(n) || 0);
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
   if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
   return String(num);
@@ -127,9 +127,22 @@ function showToast(msg, duration = 2600) {
 }
 
 function getAllFeedVideos() {
-  const live = [...state.approvedVideos].sort((a, b) => {
-    const at = a.createdAt?.seconds || 0;
-    const bt = b.createdAt?.seconds || 0;
+  const byId = new Map();
+  for (const v of state.approvedVideos) {
+    if (v?.id) byId.set(v.id, v);
+  }
+  const uid = state.user?.uid || "";
+  for (const v of state.myVideos || []) {
+    if (!v?.id || byId.has(v.id)) continue;
+    const status = String(v.status || "").trim().toLowerCase();
+    const isOwn = !uid || v.userId === uid;
+    if (isOwn && status !== "removed" && status !== "rejected") {
+      byId.set(v.id, v);
+    }
+  }
+  const live = [...byId.values()].sort((a, b) => {
+    const at = a.createdAt?.seconds || (typeof a.createdAtMs === "number" ? a.createdAtMs / 1000 : 0);
+    const bt = b.createdAt?.seconds || (typeof b.createdAtMs === "number" ? b.createdAtMs / 1000 : 0);
     return bt - at;
   });
   const liveIds = new Set(live.map((v) => v.id));
@@ -340,6 +353,7 @@ function startListeners(user) {
       query(collection(db, "Videos"), where("userId", "==", uid)),
       (snap) => {
         state.myVideos = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderFeed();
         if (state.currentTab === "profile") renderProfile();
       },
       (err) => console.warn("My videos listener:", err?.message)
@@ -634,12 +648,12 @@ function renderFeed() {
 
             <button type="button" class="rail-action-btn ${liked ? "liked" : ""}" data-action="like" data-id="${escapeHtml(v.id)}" aria-label="Like video">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-              <span>${formatCount(v.likesCount || 0)}</span>
+              <span>${formatCount(Math.max(liked ? 1 : 0, Number(v.likesCount) || 0))}</span>
             </button>
 
             <button type="button" class="rail-action-btn" data-action="comment" data-id="${escapeHtml(v.id)}" aria-label="Comments">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor"><path d="M21 6h-2v9H6v2a1 1 0 0 0 1 1h11l4 4V7a1 1 0 0 0-1-1zm-4 6V3a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v14l4-4h10a1 1 0 0 0 1-1z"/></svg>
-              <span>${formatCount(v.commentsCount || 0)}</span>
+              <span>${formatCount(Math.max(0, Number(v.commentsCount) || 0))}</span>
             </button>
 
             <button type="button" class="rail-action-btn ${saved ? "saved" : ""}" data-action="save" data-id="${escapeHtml(v.id)}" aria-label="Save video">
@@ -778,10 +792,17 @@ $("feed-container").addEventListener("click", async (e) => {
       if (liked) await deleteDoc(ref);
       else await setDoc(ref, { videoId, userId: uid, createdAt: serverTimestamp() });
       if (!videoId.startsWith("preview_")) {
-        await updateDoc(doc(db, "Videos", videoId), {
-          likesCount: increment(liked ? -1 : 1),
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await updateDoc(doc(db, "Videos", videoId), {
+            likesCount: increment(liked ? -1 : 1),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (counterErr) {
+          // Roll back Likes doc so heart & likesCount stay consistent
+          if (liked) await setDoc(ref, { videoId, userId: uid, createdAt: serverTimestamp() }).catch(() => {});
+          else await deleteDoc(ref).catch(() => {});
+          throw counterErr;
+        }
       }
     } catch (err) {
       showToast(err?.message || "Could not update like.");
@@ -1295,6 +1316,7 @@ async function handleSubmitVideo() {
       .filter((t, i, arr) => arr.indexOf(t) === i)
       .slice(0, 10);
 
+    const initialStatus = state.isOwner ? "approved" : "pending";
     const payload = {
       userId: uid,
       creatorUsername: (state.profile?.username || "creator").slice(0, 40),
@@ -1310,7 +1332,7 @@ async function handleSubmitVideo() {
       languageCode: $("upload-language-select").value || "en-IN",
       category: $("upload-category-select").value || "General",
       hashtags: tags,
-      status: "pending",
+      status: initialStatus,
       downloadAllowed: $("upload-download-toggle").checked,
       durationSec: Math.min(UPLOAD_LIMITS.maxVideoDurationSec, Math.round(cloudResult.durationSec || 0)),
       viewsCount: 0,
@@ -1340,22 +1362,38 @@ async function handleSubmitVideo() {
 
     await setDoc(docRef, payload);
 
+    const localCreated = {
+      ...payload,
+      id: docRef.id,
+      createdAt: { seconds: Math.floor(Date.now() / 1000) },
+      createdAtMs: Date.now(),
+    };
+    state.myVideos = [localCreated, ...(state.myVideos || []).filter((v) => v.id !== docRef.id)];
+    if (initialStatus === "approved") {
+      state.approvedVideos = [localCreated, ...(state.approvedVideos || []).filter((v) => v.id !== docRef.id)];
+    }
+    renderFeed();
+    if (state.currentTab === "profile") renderProfile();
+
+    const statusLabel = initialStatus === "approved" ? "AUTO-APPROVED (Owner)" : "pending";
     steps[4].status = "pass";
-    steps[4].detail = `Document ID: ${docRef.id}`;
+    steps[4].detail = `Document ID: ${docRef.id} · ${statusLabel}`;
     renderUploadStepLog(steps, "Complete");
     saveLastUploadLog({
       stepNumber: 5,
       stepTitle: "Firestore document created?",
       status: "PASS",
-      detail: `Document ID: ${docRef.id} · public_id=${cloudResult.public_id}`,
+      detail: `Document ID: ${docRef.id} · ${statusLabel} · public_id=${cloudResult.public_id}`,
     });
 
     $("upload-progress-pct").textContent = "100%";
     $("upload-progress-bar").style.width = "100%";
     $("upload-progress-stage").textContent = `Upload complete · ID: ${docRef.id}`;
-    $("upload-success-msg").textContent = `Document ID: ${docRef.id}. Uploaded to Cloudinary (public_id: ${cloudResult.public_id}). Pending Owner approval before appearing on the public feed.`;
+    $("upload-success-msg").textContent = initialStatus === "approved"
+      ? `Document ID: ${docRef.id}. Uploaded & AUTO-APPROVED — live on Home immediately.`
+      : `Document ID: ${docRef.id}. Uploaded & visible in your Profile and Home while pending Owner approval.`;
     okBanner.classList.remove("hidden");
-    showToast("Video uploaded! Status: pending approval");
+    showToast(initialStatus === "approved" ? "Uploaded & live on Home!" : "Video uploaded! Visible in your Profile & Home.");
   } catch (err) {
     failAt(5, err?.code || "FIRESTORE_ERROR", err?.message || "Failed to save video document in Firestore.");
     return;

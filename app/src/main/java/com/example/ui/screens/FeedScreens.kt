@@ -70,6 +70,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -112,6 +114,8 @@ import com.example.ui.components.QrCodeView
 import com.example.ui.components.VerticalVideoPlayer
 import com.example.ui.components.VideoGridCard
 import com.example.ui.components.VideoSharePanel
+import com.example.data.AdRecord
+import com.example.ui.components.InterstitialAdOverlay
 import com.example.ui.components.formatCount
 import com.example.ui.components.resolvePosterDrawable
 import com.example.ui.navigation.AppRoute
@@ -124,6 +128,7 @@ import com.example.ui.theme.NoirTextMuted
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.NoirTextSecondary
+import com.example.ui.util.OwnerAdPlaybackHelper
 import com.example.ui.viewmodel.AppViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,6 +139,7 @@ fun VerticalFeedScreen(
     onNavigate: (AppRoute, String) -> Unit,
     initialVideoId: String = "",
     hasMorePages: Boolean = false,
+    isLoading: Boolean = false,
     onLoadMore: () -> Unit = {},
 ) {
     val likedIds by vm.likedVideoIds.collectAsState()
@@ -144,6 +150,11 @@ fun VerticalFeedScreen(
     val autoScrollEnabled by vm.autoScrollEnabled.collectAsState()
     val musicTracks by vm.musicTracks.collectAsState()
     val ownerConfig by vm.ownerControlConfig.collectAsState()
+    val eligibleAds by vm.eligibleInterstitialAds.collectAsState()
+    val ownerMediaList by vm.ownerMedia.collectAsState()
+    val resolvedEligibleAds = remember(eligibleAds, ownerMediaList) {
+        OwnerAdPlaybackHelper.resolveEligibleAds(eligibleAds, ownerMediaList)
+    }
     val comments by vm.activeComments.collectAsState()
     val threadedComments = remember(comments) {
         FeedAndSocialHelpers.groupThreadedComments(comments)
@@ -159,6 +170,20 @@ fun VerticalFeedScreen(
     val myHandle = (myProfile as? UiState.Success)?.data?.username.orEmpty()
     val safeVideos = remember(videos) {
         FeedAndSocialHelpers.deduplicateVideos(videos)
+    }
+    if (safeVideos.isEmpty() && isLoading) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(NoirBackground)
+                .testTag("feed_loading_view"),
+            contentAlignment = Alignment.Center,
+        ) {
+            IndiaTikTokLoadingView(
+                message = "Loading videos…",
+            )
+        }
+        return
     }
     if (safeVideos.isEmpty()) {
         Box(
@@ -246,6 +271,15 @@ fun VerticalFeedScreen(
         )
     }
 
+    // Refresh real likesCount, commentsCount, and liked state from server when Home feed loads
+    val feedVideoIdsKey = remember(safeVideos) { safeVideos.map { it.id }.joinToString(",") }
+    LaunchedEffect(feedVideoIdsKey) {
+        val ids = safeVideos.map { it.id }.filter { it.isNotBlank() }
+        if (ids.isNotEmpty()) {
+            vm.refreshFeedEngagement(ids)
+        }
+    }
+
     // Trigger incremental pagination smoothly before the user reaches the end of the loaded slice
     LaunchedEffect(pagerState.currentPage, safeVideos.size, hasMorePages) {
         if (hasMorePages && safeVideos.isNotEmpty() && pagerState.currentPage >= safeVideos.size - 2) {
@@ -261,6 +295,38 @@ fun VerticalFeedScreen(
     var replyTargetUser by remember { mutableStateOf("") }
     var reportReason by remember { mutableStateOf("") }
     var isFullScreen by remember { mutableStateOf(false) }
+
+    // Interstitial ad rotation state (never shows a blank screen when no ad is eligible)
+    var swipesSinceLastAd by remember { mutableIntStateOf(0) }
+    var lastAdShownAtMs by remember { mutableLongStateOf(0L) }
+    var adRotationIndex by remember { mutableIntStateOf(0) }
+    var lastObservedPage by remember { mutableIntStateOf(pagerState.currentPage) }
+    var activeInterstitialAd by remember { mutableStateOf<AdRecord?>(null) }
+
+    LaunchedEffect(pagerState.currentPage, ownerConfig, resolvedEligibleAds) {
+        val currentPage = pagerState.currentPage
+        if (currentPage != lastObservedPage) {
+            lastObservedPage = currentPage
+            if (activeInterstitialAd == null) {
+                swipesSinceLastAd += 1
+                if (OwnerAdPlaybackHelper.shouldShowInterstitialAd(
+                        config = ownerConfig,
+                        eligibleAds = resolvedEligibleAds,
+                        swipesSinceLastAd = swipesSinceLastAd,
+                        lastShownAtMs = lastAdShownAtMs,
+                    )
+                ) {
+                    val nextAd = OwnerAdPlaybackHelper.pickNextAd(resolvedEligibleAds, adRotationIndex)
+                    if (nextAd != null && OwnerAdPlaybackHelper.resolveAdMediaUrl(nextAd, ownerMediaList).isNotBlank()) {
+                        activeInterstitialAd = nextAd
+                        swipesSinceLastAd = 0
+                        lastAdShownAtMs = System.currentTimeMillis()
+                        adRotationIndex += 1
+                    }
+                }
+            }
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -405,6 +471,23 @@ fun VerticalFeedScreen(
                 onTelemetry = { vm.updateVideoTelemetry(it) },
             )
         }
+
+        val currentAd = activeInterstitialAd
+        if (currentAd != null && OwnerAdPlaybackHelper.resolveAdMediaUrl(currentAd, ownerMediaList).isNotBlank()) {
+            InterstitialAdOverlay(
+                ad = currentAd,
+                config = ownerConfig,
+                onImpression = { vm.recordAdImpression(currentAd) },
+                onClick = { vm.recordAdClick(currentAd) },
+                onSkip = {
+                    vm.recordAdSkip(currentAd)
+                    activeInterstitialAd = null
+                },
+                onComplete = {
+                    activeInterstitialAd = null
+                },
+            )
+        }
     }
 
     commentVideo?.let { target ->
@@ -420,7 +503,7 @@ fun VerticalFeedScreen(
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                val liveCommentCount = safeVideos.firstOrNull { it.id == target.id }?.commentsCount ?: target.commentsCount
+                val liveCommentCount = (safeVideos.firstOrNull { it.id == target.id }?.commentsCount ?: target.commentsCount).coerceAtLeast(0L)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

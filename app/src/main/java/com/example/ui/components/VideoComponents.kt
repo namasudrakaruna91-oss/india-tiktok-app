@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -129,10 +130,13 @@ fun resolvePosterDrawable(posterKey: String): Int = when (posterKey.lowercase())
     else -> R.drawable.img_poster_mumbai
 }
 
-fun formatCount(count: Long): String = when {
-    count >= 1_000_000 -> String.format("%.1fM", count / 1_000_000.0)
-    count >= 1_000 -> String.format("%.1fK", count / 1_000.0)
-    else -> count.toString()
+fun formatCount(count: Long): String {
+    val safe = count.coerceAtLeast(0L)
+    return when {
+        safe >= 1_000_000 -> String.format("%.1fM", safe / 1_000_000.0)
+        safe >= 1_000 -> String.format("%.1fK", safe / 1_000.0)
+        else -> safe.toString()
+    }
 }
 
 // Component 9: Sound Toggle
@@ -219,13 +223,13 @@ private fun RailActionButton(
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
             .widthIn(min = 58.dp)
-            .height(48.dp)
+            .heightIn(min = 48.dp)
             .testTag(testTag),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 2.dp),
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
         ) {
             Icon(
                 imageVector = icon,
@@ -234,8 +238,16 @@ private fun RailActionButton(
                 modifier = Modifier.size(24.dp),
             )
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(lineHeight = androidx.compose.ui.unit.TextUnit(12f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                text = label.ifBlank { "0" },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color(0xCC000000),
+                        offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                        blurRadius = 4f,
+                    ),
+                ),
                 color = NoirTextPrimary,
                 maxLines = 1,
                 softWrap = false,
@@ -1228,7 +1240,8 @@ fun VerticalVideoPlayer(
                 Spacer(Modifier.width(1.dp))
 
                 // Right-side social interaction stack (aligned vertically, 1dp gap)
-                val displayLikes = video.likesCount.coerceAtLeast(0L)
+                val displayLikes = FeedAndSocialHelpers.resolveDisplayLikesCount(video.likesCount, liked)
+                val displayComments = video.commentsCount.coerceAtLeast(0L)
                 val displaySaves = video.savesCount.coerceAtLeast(0L)
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1265,7 +1278,7 @@ fun VerticalVideoPlayer(
                     RailActionButton(
                         icon = Icons.Filled.ChatBubble,
                         contentDescription = stringResource(R.string.cd_comment_video),
-                        label = formatCount(video.commentsCount),
+                        label = formatCount(displayComments),
                         tint = NoirTextPrimary,
                         testTag = "comment_button_${video.id}",
                         onClick = {

@@ -371,6 +371,7 @@ private fun AuthenticatedShell(
     val toast by vm.toastMessage.collectAsState()
     val notifications by vm.notifications.collectAsState()
     val paginatedSlice by vm.paginatedFeedSlice.collectAsState()
+    val isFeedLoading by vm.isFeedLoading.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(toast) {
@@ -534,6 +535,7 @@ private fun AuthenticatedShell(
                                     videos = paginatedSlice.items,
                                     onNavigate = ::navigate,
                                     hasMorePages = paginatedSlice.hasMore,
+                                    isLoading = isFeedLoading,
                                     onLoadMore = { vm.loadNextFeedPage() },
                                 )
                                 AppRoute.EXPLORE -> ExploreScreen(vm, ::navigate)

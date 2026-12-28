@@ -30,6 +30,8 @@ data class VideoUploadOutcome(
     val copyrightFlagged: Boolean = false,
     val copyrightMessage: String = "",
     val copyrightClaimId: String = "",
+    val status: String = "pending",
+    val createdVideo: VideoRecord? = null,
 )
 
 data class OwnerMediaUploadOutcome(

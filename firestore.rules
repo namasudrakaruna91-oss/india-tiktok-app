@@ -297,6 +297,11 @@ service cloud.firestore {
         && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 32))
         && (!('dailyLimit' in data) || (data.dailyLimit is int && data.dailyLimit >= 0))
         && (!('totalLimit' in data) || (data.totalLimit is int && data.totalLimit >= 0))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 1000))
+        && (!('mediaType' in data) || data.mediaType in ['', 'video', 'image'])
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 1000))
+        && (!('publicId' in data) || (data.publicId is string && data.publicId.size() <= 500))
+        && (!('ownerMediaId' in data) || (data.ownerMediaId is string && data.ownerMediaId.size() <= 128))
         && (!('deleted' in data) || data.deleted is bool)
         && isValidTs(data.createdAt) && isValidTs(data.updatedAt);
     }
@@ -620,11 +625,11 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'languageCode', 'category', 'hashtags', 'downloadAllowed', 'thumbnailUrl', 'updatedAt']))
           || (existing().status == 'approved'
             && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'viewsCount', 'updatedAt'])
-            && isStepDelta(incoming().likesCount, existing().likesCount)
-            && isStepDelta(incoming().commentsCount, existing().commentsCount)
-            && isStepDelta(incoming().savesCount, existing().savesCount)
-            && isStepDelta(incoming().sharesCount, existing().sharesCount)
-            && isStepDelta(incoming().viewsCount, existing().viewsCount))
+            && isStepDelta(incoming().likesCount, 'likesCount' in existing() ? existing().likesCount : 0)
+            && isStepDelta(incoming().commentsCount, 'commentsCount' in existing() ? existing().commentsCount : 0)
+            && isStepDelta(incoming().savesCount, 'savesCount' in existing() ? existing().savesCount : 0)
+            && isStepDelta(incoming().sharesCount, 'sharesCount' in existing() ? existing().sharesCount : 0)
+            && isStepDelta(incoming().viewsCount, 'viewsCount' in existing() ? existing().viewsCount : 0))
         );
       allow delete: if isValidId(videoId) && isSignedIn()
         && (existing().userId == request.auth.uid || isOwnerAccount());
@@ -767,7 +772,8 @@ service cloud.firestore {
       allow get: if isValidId(adId) && isSignedIn() && (existing().status == 'approved' || existing().advertiserId == request.auth.uid || isOwnerOrAdmin());
       allow list: if isSignedIn() && (existing().status == 'approved' || existing().advertiserId == request.auth.uid || isOwnerOrAdmin());
       allow create: if isValidId(adId) && isSignedIn() && isValidAd(incoming())
-        && incoming().advertiserId == request.auth.uid && incoming().status == 'pending';
+        && incoming().advertiserId == request.auth.uid
+        && (incoming().status == 'pending' || isOwnerAccount());
       allow update: if isValidId(adId) && isSignedIn() && isValidAd(incoming())
         && incoming().advertiserId == existing().advertiserId
         && incoming().createdAt == existing().createdAt
@@ -776,9 +782,10 @@ service cloud.firestore {
           || (existing().advertiserId == request.auth.uid && incoming().status == existing().status
             && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'headline', 'targetUrl', 'budgetInr', 'updatedAt']))
           || (existing().status == 'approved'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['impressions', 'clicks', 'updatedAt'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['impressions', 'clicks', 'skipCount', 'updatedAt'])
             && isStepDelta(incoming().impressions, existing().impressions)
-            && isStepDelta(incoming().clicks, existing().clicks))
+            && isStepDelta(incoming().clicks, existing().clicks)
+            && (!('skipCount' in incoming()) || isStepDelta(incoming().skipCount, 'skipCount' in existing() ? existing().skipCount : 0)))
         );
       allow delete: if isValidId(adId) && isOwnerAccount();
     }

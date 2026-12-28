@@ -5,18 +5,25 @@ import android.net.Uri
 import android.util.Log
 import com.example.R
 import com.example.ui.util.AppUpdateAndRoleHelper
+import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MediaPickerHelper
+import com.example.ui.util.VideoCompressor
+import com.example.ui.util.VideoEngagementSnapshot
 import com.example.ui.util.VideoFingerprint
 import com.example.ui.util.VideoFingerprintHelper
 import com.example.ui.util.VideoThumbnailHelper
+import com.example.ui.util.VideoTooBigException
 import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -116,14 +123,25 @@ class IndiaTikTokRepository(
                 }.getOrNull()
             }
 
-    private fun parseVideoFallback(doc: DocumentSnapshot): VideoRecord? = runCatching {
+    private fun readLongField(doc: DocumentSnapshot, key: String): Long = when (val v = doc.get(key)) {
+        is Number -> v.toLong().coerceAtLeast(0L)
+        is String -> v.trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        else -> 0L
+    }
+
+    private fun normalizeVideoCounts(video: VideoRecord, doc: DocumentSnapshot): VideoRecord = video.copy(
+        id = if (video.id.isBlank()) doc.id else video.id,
+        viewsCount = maxOf(video.viewsCount.coerceAtLeast(0L), readLongField(doc, "viewsCount")),
+        likesCount = maxOf(video.likesCount.coerceAtLeast(0L), readLongField(doc, "likesCount")),
+        commentsCount = maxOf(video.commentsCount.coerceAtLeast(0L), readLongField(doc, "commentsCount")),
+        savesCount = maxOf(video.savesCount.coerceAtLeast(0L), readLongField(doc, "savesCount")),
+        sharesCount = maxOf(video.sharesCount.coerceAtLeast(0L), readLongField(doc, "sharesCount")),
+    )
+
+    private fun parseVideoFallback(doc: DocumentSnapshot, allowNonApproved: Boolean = false): VideoRecord? = runCatching {
         val status = doc.getString("status")?.trim().orEmpty()
-        if (!status.equals("approved", ignoreCase = true)) return@runCatching null
-        fun readLong(key: String): Long = when (val v = doc.get(key)) {
-            is Number -> v.toLong()
-            is String -> v.trim().toLongOrNull() ?: 0L
-            else -> 0L
-        }
+        if (!allowNonApproved && !status.equals("approved", ignoreCase = true)) return@runCatching null
+        fun readLong(key: String): Long = readLongField(doc, key)
         val hashtags = (doc.get("hashtags") as? List<*>)?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
         VideoRecord(
             id = doc.id,
@@ -156,6 +174,7 @@ class IndiaTikTokRepository(
             commentsCount = readLong("commentsCount").coerceAtLeast(0L),
             savesCount = readLong("savesCount").coerceAtLeast(0L),
             sharesCount = readLong("sharesCount").coerceAtLeast(0L),
+            rejectionReason = doc.getString("rejectionReason").orEmpty(),
             copyrightStatus = doc.getString("copyrightStatus").orEmpty().ifBlank { "clear" },
             createdAt = runCatching { doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }.getOrNull(),
             updatedAt = runCatching { doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }.getOrNull(),
@@ -179,7 +198,7 @@ class IndiaTikTokRepository(
                         Log.w("KabrazoFeed", "Primary parse failed for ${doc.id}: ${err.message}")
                     }.getOrNull()
                     if (primary != null) {
-                        parsed.add(if (primary.id.isBlank()) primary.copy(id = doc.id) else primary)
+                        parsed.add(normalizeVideoCounts(primary, doc))
                     } else {
                         val fallback = parseVideoFallback(doc)
                         if (fallback != null) {
@@ -209,9 +228,9 @@ class IndiaTikTokRepository(
                         doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     }.getOrNull()
                     if (primary != null) {
-                        parsed.add(if (primary.id.isBlank()) primary.copy(id = doc.id) else primary)
+                        parsed.add(normalizeVideoCounts(primary, doc))
                     } else {
-                        parseVideoFallback(doc)?.let(parsed::add)
+                        parseVideoFallback(doc, allowNonApproved = true)?.let(parsed::add)
                     }
                 }
                 parsed
@@ -221,17 +240,95 @@ class IndiaTikTokRepository(
         db.collection("Videos")
             .whereIn("status", listOf("pending", "approved", "rejected", "removed", "draft"))
             .snapshots()
-            .map { snap -> snap.toObjectsSafe<VideoRecord>() }
+            .map { snap ->
+                val parsed = ArrayList<VideoRecord>(snap.documents.size)
+                snap.documents.forEach { doc ->
+                    val primary = runCatching {
+                        doc.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+                    if (primary != null) {
+                        parsed.add(normalizeVideoCounts(primary, doc))
+                    } else {
+                        parseVideoFallback(doc, allowNonApproved = true)?.let(parsed::add)
+                    }
+                }
+                FeedAndSocialHelpers.sortModerationVideosPendingFirst(parsed)
+            }
 
     suspend fun fetchVideoById(videoId: String): Result<VideoRecord?> {
         val cleanId = videoId.trim()
         if (cleanId.isEmpty()) return Result.success(null)
         return runCatching {
-            val snap = db.collection("Videos").document(cleanId).get().await()
+            val snap = db.collection("Videos").document(cleanId).get(Source.SERVER).await()
             if (!snap.exists()) null
-            else snap.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            else {
+                val primary = snap.toObject(VideoRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (primary != null) normalizeVideoCounts(primary, snap)
+                else parseVideoFallback(snap, allowNonApproved = true)
+            }
         }
     }
+
+    suspend fun fetchMyLikesFromServer(uid: String): Result<Set<String>> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty()) return Result.success(emptySet())
+        return runCatching {
+            val snap = try {
+                db.collection("Likes").whereEqualTo("userId", cleanUid).get(Source.SERVER).await()
+            } catch (_: Throwable) {
+                db.collection("Likes").whereEqualTo("userId", cleanUid).get().await()
+            }
+            snap.documents.mapNotNull { it.getString("videoId")?.trim()?.takeIf(String::isNotEmpty) }.toSet()
+        }
+    }
+
+    suspend fun fetchVideoEngagementFromServer(videoIds: List<String>): Result<Map<String, VideoEngagementSnapshot>> =
+        withContext(Dispatchers.IO) {
+            val ids = videoIds.map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("preview_") }.distinct()
+            if (ids.isEmpty()) return@withContext Result.success(emptyMap())
+            runCatching {
+                val results = LinkedHashMap<String, VideoEngagementSnapshot>(ids.size)
+                ids.forEach { videoId ->
+                    val videoDoc = runCatching {
+                        try {
+                            db.collection("Videos").document(videoId).get(Source.SERVER).await()
+                        } catch (_: Throwable) {
+                            db.collection("Videos").document(videoId).get().await()
+                        }
+                    }.getOrNull()
+                    val actualCommentCount = runCatching {
+                        try {
+                            db.collection("Comments")
+                                .whereEqualTo("videoId", videoId)
+                                .count()
+                                .get(AggregateSource.SERVER)
+                                .await()
+                                .count
+                        } catch (_: Throwable) {
+                            db.collection("Comments")
+                                .whereEqualTo("videoId", videoId)
+                                .get()
+                                .await()
+                                .size()
+                                .toLong()
+                        }
+                    }.getOrNull()
+                    if (videoDoc != null && videoDoc.exists()) {
+                        results[videoId] = VideoEngagementSnapshot(
+                            likesCount = readLongField(videoDoc, "likesCount"),
+                            commentsCount = readLongField(videoDoc, "commentsCount"),
+                            savesCount = readLongField(videoDoc, "savesCount"),
+                            sharesCount = readLongField(videoDoc, "sharesCount"),
+                            viewsCount = readLongField(videoDoc, "viewsCount"),
+                            actualCommentsCount = actualCommentCount,
+                        )
+                    } else if (actualCommentCount != null) {
+                        results[videoId] = VideoEngagementSnapshot(actualCommentsCount = actualCommentCount)
+                    }
+                }
+                results.toMap()
+            }
+        }
 
     fun observeProfiles(): Flow<List<ProfileRecord>> =
         db.collection("Profiles").snapshots()
@@ -548,99 +645,165 @@ class IndiaTikTokRepository(
                 else -> "Local file NOT synced to cloud yet."
             }
 
+            var tempCompressedFile: File? = null
             if (FirebaseStorageHelper.isLocalUploadableUri(trimmedUriHint)) {
-                // Pre-check size & MIME locally before sending bytes
-                FirebaseStorageHelper.validateUploadSizeAndMime(
-                    mimeType = resolvedMime,
-                    sizeBytes = sizeBytes,
-                    isAvatar = false,
-                    fileName = fileName,
-                ).getOrThrow()
-                val label = "video"
-                val effectiveSizeBytes = sizeBytes.coerceAtLeast(0L)
-
-                // Bare-minimum upload: NO temp copy, NO compression, NO thumbnail generation, NO native retriever.
-                // Stream the original picked URI directly to Cloudinary (unsigned chunked upload) as-is.
-                emitStep(
-                    2,
-                    UploadStepStatus.PASS,
-                    "${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)} · $resolvedMime (direct URI, no copy/compress)",
-                    "",
-                    "",
-                )
-
-                // Step 3: Cloudinary unsigned chunked multipart upload — NO API secret in app.
-                currentStepNumber = 3
-                currentStage = "Step 3 (Cloudinary upload start)"
-                val cloudinaryDesc = "POST ${CloudinaryVideoUploader.UPLOAD_ENDPOINT} (preset: ${CloudinaryVideoUploader.UPLOAD_PRESET})"
-                emitStep(3, UploadStepStatus.RUNNING, cloudinaryDesc, "", "")
-                emitStep(4, UploadStepStatus.RUNNING, "0%", "", "")
-                reportProgress(0f, "Step 3: Starting Cloudinary video upload…", 0L, effectiveSizeBytes)
-                var receivedTransferBytes = false
-                val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
-                    context = appContext,
-                    localUriString = trimmedUriHint,
-                    mimeType = resolvedMime,
-                    fileName = fileName,
-                    sizeBytes = effectiveSizeBytes,
-                    onBeforeCall = { detail ->
-                        emitStep(3, UploadStepStatus.RUNNING, detail, "", "")
-                    },
-                    onProgress = { fraction, sent, total ->
-                        if (sent > 0L) {
-                            if (!receivedTransferBytes) {
-                                receivedTransferBytes = true
-                                emitStep(3, UploadStepStatus.PASS, "Cloudinary: ${CloudinaryVideoUploader.CLOUD_NAME} (${CloudinaryVideoUploader.UPLOAD_PRESET})", "", "")
-                            }
-                            currentStepNumber = 4
-                            currentStage = "Step 4 (Upload progress)"
-                        }
-                        val realFraction = fraction.coerceIn(0f, 1f)
-                        val realPct = if (total > 0L) {
-                            ((sent.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
-                        } else {
-                            (realFraction * 100f).toInt().coerceIn(0, 100)
-                        }
-                        val bytesLabel = MediaPickerHelper.formatBytesProgress(sent, total)
-                        val step4Text = if (total > 0L) "$realPct% ($bytesLabel)" else "$realPct%"
-                        emitStep(4, UploadStepStatus.RUNNING, step4Text, "", "")
-                        val stage = if (total > 0L) {
-                            "Step 4: Uploading $label to Cloudinary… $realPct% ($bytesLabel)"
-                        } else {
-                            "Step 4: Uploading $label to Cloudinary… $realPct%"
-                        }
-                        reportProgress(realFraction, stage, sent, total)
-                    },
-                )
-                if (uploadRes.isSuccess) {
-                    val uploaded = uploadRes.getOrThrow()
-                    if (uploaded.secureUrl.isBlank() || uploaded.publicId.isBlank()) {
-                        val msg = "Cloudinary returned an empty secure_url or public_id."
-                        emitStep(4, UploadStepStatus.FAIL, msg, "EMPTY_CLOUDINARY_URL", msg)
-                        return Result.failure(IllegalStateException("Step 4 [EMPTY_CLOUDINARY_URL]: $msg"))
-                    }
-                    finalVideoUrl = uploaded.secureUrl
-                    finalSecureUrl = uploaded.secureUrl
-                    finalPublicId = uploaded.publicId
-                    storagePath = uploaded.publicId
-                    storageSynced = true
-                    storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
-                    emitStep(3, UploadStepStatus.PASS, "Cloudinary public_id: ${uploaded.publicId}", "", "")
-                    emitStep(
-                        4,
-                        UploadStepStatus.PASS,
-                        "100% (${MediaPickerHelper.formatFileSizeLabel(uploaded.bytes)})",
-                        "",
-                        "",
+                try {
+                    // Pre-check size & MIME locally before sending bytes
+                    val parsedSourceUri = Uri.parse(trimmedUriHint)
+                    val resolvedSourceBytes = CloudinaryVideoUploader.resolveUriSizeBytes(
+                        context = appContext,
+                        uri = parsedSourceUri,
+                        sizeHint = sizeBytes,
                     )
-                } else {
-                    val uploadErr = uploadRes.exceptionOrNull()
-                        ?: IllegalStateException("Cloudinary video upload failed. Tap Retry to try again.")
-                    val code = extractUploadErrorCode(uploadErr)
-                    val uploadDetail = MediaPickerHelper.formatUploadThrowable(uploadErr, "Cloudinary video upload failed.")
-                    val failStep = if (receivedTransferBytes) 4 else 3
-                    emitStep(failStep, UploadStepStatus.FAIL, uploadDetail, code, uploadDetail)
-                    return Result.failure(IllegalStateException("Step $failStep [$code]: $uploadDetail", uploadErr))
+                    FirebaseStorageHelper.validateUploadSizeAndMime(
+                        mimeType = resolvedMime,
+                        sizeBytes = resolvedSourceBytes,
+                        isAvatar = false,
+                        fileName = fileName,
+                    ).getOrThrow()
+
+                    val label = "video"
+                    var uploadUriString = trimmedUriHint
+                    var uploadMimeType = resolvedMime
+                    var uploadFileName = fileName
+                    var effectiveSizeBytes = resolvedSourceBytes.coerceAtLeast(0L)
+
+                    if (VideoCompressor.needsCompression(effectiveSizeBytes)) {
+                        val origLabel = MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)
+                        if (appContext == null) {
+                            val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                            emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
+                            return Result.failure(VideoTooBigException(msg))
+                        }
+                        emitStep(2, UploadStepStatus.RUNNING, "Compressing video… 0% ($origLabel → 720p H.264)", "", "")
+                        reportProgress(0f, "Compressing video… 0%", 0L, effectiveSizeBytes)
+                        val compressRes = VideoCompressor.compressTo720pH264(
+                            context = appContext,
+                            inputUri = parsedSourceUri,
+                            originalSizeBytes = effectiveSizeBytes,
+                            onProgress = { fraction, pct ->
+                                val stageText = "Compressing video… $pct%"
+                                emitStep(2, UploadStepStatus.RUNNING, "$stageText ($origLabel → 720p H.264)", "", "")
+                                reportProgress(fraction, stageText, 0L, effectiveSizeBytes)
+                            },
+                        )
+                        val compressed = compressRes.getOrElse {
+                            val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                            emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
+                            return Result.failure(VideoTooBigException(msg, it))
+                        }
+                        if (VideoCompressor.exceedsCloudinaryLimit(compressed.compressedBytes)) {
+                            runCatching { compressed.outputFile.delete() }
+                            val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                            emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
+                            return Result.failure(VideoTooBigException(msg))
+                        }
+                        tempCompressedFile = compressed.outputFile
+                        uploadUriString = Uri.fromFile(compressed.outputFile).toString()
+                        uploadMimeType = "video/mp4"
+                        uploadFileName = VideoCompressor.buildCompressedFileName(fileName)
+                        effectiveSizeBytes = compressed.compressedBytes
+                        emitStep(
+                            2,
+                            UploadStepStatus.PASS,
+                            "$origLabel → ${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)} (720p H.264)",
+                            "",
+                            "",
+                        )
+                    } else if (VideoCompressor.exceedsCloudinaryLimit(effectiveSizeBytes)) {
+                        val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                        emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
+                        return Result.failure(VideoTooBigException(msg))
+                    } else {
+                        emitStep(
+                            2,
+                            UploadStepStatus.PASS,
+                            "${MediaPickerHelper.formatFileSizeLabel(effectiveSizeBytes)} · $resolvedMime (direct URI)",
+                            "",
+                            "",
+                        )
+                    }
+
+                    // Step 3: Cloudinary unsigned chunked multipart upload — NO API secret in app.
+                    currentStepNumber = 3
+                    currentStage = "Step 3 (Cloudinary upload start)"
+                    val cloudinaryDesc = "POST ${CloudinaryVideoUploader.UPLOAD_ENDPOINT} (preset: ${CloudinaryVideoUploader.UPLOAD_PRESET})"
+                    emitStep(3, UploadStepStatus.RUNNING, cloudinaryDesc, "", "")
+                    emitStep(4, UploadStepStatus.RUNNING, "0%", "", "")
+                    reportProgress(0f, "Step 3: Starting Cloudinary video upload…", 0L, effectiveSizeBytes)
+                    var receivedTransferBytes = false
+                    val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
+                        context = appContext,
+                        localUriString = uploadUriString,
+                        mimeType = uploadMimeType,
+                        fileName = uploadFileName,
+                        sizeBytes = effectiveSizeBytes,
+                        onBeforeCall = { detail ->
+                            emitStep(3, UploadStepStatus.RUNNING, detail, "", "")
+                        },
+                        onProgress = { fraction, sent, total ->
+                            if (sent > 0L) {
+                                if (!receivedTransferBytes) {
+                                    receivedTransferBytes = true
+                                    emitStep(3, UploadStepStatus.PASS, "Cloudinary: ${CloudinaryVideoUploader.CLOUD_NAME} (${CloudinaryVideoUploader.UPLOAD_PRESET})", "", "")
+                                }
+                                currentStepNumber = 4
+                                currentStage = "Step 4 (Upload progress)"
+                            }
+                            val realFraction = fraction.coerceIn(0f, 1f)
+                            val realPct = if (total > 0L) {
+                                ((sent.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                            } else {
+                                (realFraction * 100f).toInt().coerceIn(0, 100)
+                            }
+                            val bytesLabel = MediaPickerHelper.formatBytesProgress(sent, total)
+                            val step4Text = if (total > 0L) "$realPct% ($bytesLabel)" else "$realPct%"
+                            emitStep(4, UploadStepStatus.RUNNING, step4Text, "", "")
+                            val stage = if (total > 0L) {
+                                "Step 4: Uploading $label to Cloudinary… $realPct% ($bytesLabel)"
+                            } else {
+                                "Step 4: Uploading $label to Cloudinary… $realPct%"
+                            }
+                            reportProgress(realFraction, stage, sent, total)
+                        },
+                    )
+                    if (uploadRes.isSuccess) {
+                        val uploaded = uploadRes.getOrThrow()
+                        if (uploaded.secureUrl.isBlank() || uploaded.publicId.isBlank()) {
+                            val msg = "Cloudinary returned an empty secure_url or public_id."
+                            emitStep(4, UploadStepStatus.FAIL, msg, "EMPTY_CLOUDINARY_URL", msg)
+                            return Result.failure(IllegalStateException("Step 4 [EMPTY_CLOUDINARY_URL]: $msg"))
+                        }
+                        finalVideoUrl = uploaded.secureUrl
+                        finalSecureUrl = uploaded.secureUrl
+                        finalPublicId = uploaded.publicId
+                        storagePath = uploaded.publicId
+                        storageSynced = true
+                        storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
+                        emitStep(3, UploadStepStatus.PASS, "Cloudinary public_id: ${uploaded.publicId}", "", "")
+                        emitStep(
+                            4,
+                            UploadStepStatus.PASS,
+                            "100% (${MediaPickerHelper.formatFileSizeLabel(uploaded.bytes)})",
+                            "",
+                            "",
+                        )
+                    } else {
+                        val uploadErr = uploadRes.exceptionOrNull()
+                            ?: IllegalStateException("Cloudinary video upload failed. Tap Retry to try again.")
+                        if (VideoCompressor.isCloudinarySizeLimitError(uploadErr)) {
+                            val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
+                            emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
+                            return Result.failure(VideoTooBigException(msg, uploadErr))
+                        }
+                        val code = extractUploadErrorCode(uploadErr)
+                        val uploadDetail = MediaPickerHelper.formatUploadThrowable(uploadErr, "Cloudinary video upload failed.")
+                        val failStep = if (receivedTransferBytes) 4 else 3
+                        emitStep(failStep, UploadStepStatus.FAIL, uploadDetail, code, uploadDetail)
+                        return Result.failure(IllegalStateException("Step $failStep [$code]: $uploadDetail", uploadErr))
+                    }
+                } finally {
+                    runCatching { tempCompressedFile?.delete() }
                 }
             } else if (trimmedUriHint.isBlank()) {
                 val msg = "No video file selected. Choose a video from Gallery, Files, or Camera before submitting."
@@ -672,6 +835,7 @@ class IndiaTikTokRepository(
             reportProgress(1f, "Step 5: Saving video details to Cloud Firestore…", 0L, 0L)
             val effectiveDuration = durationSec.coerceIn(0L, FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
             val cleanPreviewUrl = musicPreviewUrl.trim().take(1000)
+            val initialStatus = if (isCurrentUserOwner() && copyrightStatus != "under_review") "approved" else "pending"
             val basePayload = mapOf(
                 "userId" to uid,
                 "creatorUsername" to creatorUsername.ifBlank { "creator" }.take(40),
@@ -692,7 +856,7 @@ class IndiaTikTokRepository(
                 "languageCode" to languageCode.take(16),
                 "category" to category.take(40),
                 "hashtags" to tags,
-                "status" to "pending", // Strict moderation rule: new & flagged uploads start pending (NOT public)
+                "status" to initialStatus, // Owner uploads are auto-approved; normal users start pending
                 "downloadAllowed" to downloadAllowed,
                 "durationSec" to effectiveDuration,
                 "viewsCount" to 0L,
@@ -721,10 +885,11 @@ class IndiaTikTokRepository(
                 basePayload = basePayload,
                 writePayload = { data -> docRef.set(data).await() },
             )
+            val statusLabel = if (initialStatus == "approved") "AUTO-APPROVED (Owner)" else "pending"
             val stepDetail = if (savedWithClipFields) {
-                "Document ID: ${docRef.id}"
+                "Document ID: ${docRef.id} · $statusLabel"
             } else {
-                "Document ID: ${docRef.id} (saved without clip fields — update firestore.rules to store clip timing)"
+                "Document ID: ${docRef.id} · $statusLabel (saved without clip fields — update firestore.rules to store clip timing)"
             }
             emitStep(5, UploadStepStatus.PASS, stepDetail, "", "")
             reportProgress(1f, "Upload complete · Document ID: ${docRef.id}", 0L, 0L)
@@ -759,6 +924,37 @@ class IndiaTikTokRepository(
                     android.util.Log.w("VideoUpload", "Secondary hashtag write skipped for #$tag: ${tagErr.message}")
                 }
             }
+            val nowTs = Timestamp.now()
+            val createdVideo = VideoRecord(
+                id = docRef.id,
+                userId = uid,
+                creatorUsername = creatorUsername.ifBlank { "creator" }.take(40),
+                creatorDisplayName = creatorDisplayName.ifBlank { creatorUsername }.take(60),
+                caption = cleanCaption,
+                videoUrl = finalVideoUrl.take(1000),
+                secure_url = finalSecureUrl.take(1000),
+                public_id = finalPublicId.take(500),
+                thumbnailUrl = finalThumbnailUrl.take(1000),
+                storagePath = storagePath.take(500),
+                storageSynced = storageSynced,
+                mediaType = cleanMediaType,
+                musicId = musicId.trim().take(128),
+                songTitle = sanitizeVideoSongTitle(songTitle).orEmpty(),
+                singerName = sanitizeVideoSingerName(singerName).orEmpty(),
+                musicPreviewUrl = cleanPreviewUrl,
+                musicClipStartSec = if (savedWithClipFields) musicClipStartSec.coerceIn(0L, 600L) else 0L,
+                musicClipDurationSec = if (savedWithClipFields) musicClipDurationSec.coerceIn(0L, 600L) else 0L,
+                posterKey = posterKey.take(64),
+                languageCode = languageCode.take(16),
+                category = category.take(40),
+                hashtags = tags,
+                status = initialStatus,
+                downloadAllowed = downloadAllowed,
+                durationSec = effectiveDuration,
+                copyrightStatus = copyrightStatus,
+                createdAt = nowTs,
+                updatedAt = nowTs,
+            )
             Result.success(
                 VideoUploadOutcome(
                     videoId = docRef.id,
@@ -767,6 +963,8 @@ class IndiaTikTokRepository(
                     copyrightFlagged = copyrightStatus == "under_review",
                     copyrightMessage = copyrightMessage,
                     copyrightClaimId = copyrightClaimId,
+                    status = initialStatus,
+                    createdVideo = createdVideo,
                 )
             )
         } catch (e: CancellationException) {
@@ -1151,11 +1349,12 @@ class IndiaTikTokRepository(
 
     // --- Social Interactions ---
 
-    suspend fun toggleLike(videoId: String, currentlyLiked: Boolean, updateCounter: Boolean = true): Result<Unit> =
-        runSafe(OperationType.WRITE, "Likes") {
-            val uid = requireUid()
-            val likeId = safeId("${videoId}_$uid")
-            val ref = db.collection("Likes").document(likeId)
+    suspend fun toggleLike(videoId: String, currentlyLiked: Boolean, updateCounter: Boolean = true): Result<Long?> {
+        val uid = try { requireUid() } catch (e: Exception) { return Result.failure(e) }
+        val likeId = safeId("${videoId}_$uid")
+        val ref = db.collection("Likes").document(likeId)
+        val ownerNow = isCurrentUserOwner()
+        return try {
             if (currentlyLiked) {
                 ref.delete().await()
             } else {
@@ -1167,27 +1366,60 @@ class IndiaTikTokRepository(
                     )
                 ).await()
             }
+            var confirmedCount: Long? = null
             if (updateCounter && !videoId.startsWith("preview_")) {
                 val videoRef = db.collection("Videos").document(videoId)
-                db.runTransaction { txn ->
-                    val snap = txn.get(videoRef)
-                    if (!snap.exists()) return@runTransaction
-                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
-                    val currentCount = (snap.getLong("likesCount") ?: 0L).coerceAtLeast(0L)
-                    val delta = if (currentlyLiked) -1L else 1L
-                    val nextCount = (currentCount + delta).coerceAtLeast(0L)
-                    if (nextCount != currentCount) {
-                        txn.update(
-                            videoRef,
-                            mapOf(
-                                "likesCount" to nextCount,
-                                "updatedAt" to FieldValue.serverTimestamp(),
+                try {
+                    confirmedCount = db.runTransaction { txn ->
+                        val snap = txn.get(videoRef)
+                        if (!snap.exists()) return@runTransaction null
+                        val status = snap.getString("status").orEmpty()
+                        val videoOwnerId = snap.getString("userId").orEmpty()
+                        val currentCount = readLongField(snap, "likesCount")
+                        val canUpdate = status == "approved" || ownerNow || videoOwnerId == uid
+                        if (!canUpdate) return@runTransaction currentCount
+                        val delta = if (currentlyLiked) -1L else 1L
+                        val nextCount = (currentCount + delta).coerceAtLeast(0L)
+                        if (nextCount != currentCount) {
+                            txn.update(
+                                videoRef,
+                                mapOf(
+                                    "likesCount" to nextCount,
+                                    "updatedAt" to FieldValue.serverTimestamp(),
+                                )
                             )
-                        )
+                        }
+                        nextCount
+                    }.await()
+                } catch (counterErr: Throwable) {
+                    // Roll back Likes doc on approved-video counter failure so heart & count never drift out of sync
+                    if (!isPermissionDeniedError(counterErr) || ownerNow) {
+                        runCatching {
+                            if (currentlyLiked) {
+                                ref.set(
+                                    mapOf(
+                                        "videoId" to videoId,
+                                        "userId" to uid,
+                                        "createdAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                            } else {
+                                ref.delete().await()
+                            }
+                        }
+                        throw counterErr
                     }
-                }.await()
+                    Log.w("KabrazoFeed", "Like counter update skipped due to permissions for $videoId: ${counterErr.message}")
+                }
             }
+            Result.success(confirmedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "Likes/$likeId")
+            Result.failure(e)
         }
+    }
 
     suspend fun toggleSave(videoId: String, currentlySaved: Boolean, updateCounter: Boolean = true): Result<Unit> =
         runSafe(OperationType.WRITE, "Saves") {
@@ -1307,19 +1539,26 @@ class IndiaTikTokRepository(
             ref.set(payload).await()
             if (updateCounter && !videoId.startsWith("preview_")) {
                 val videoRef = db.collection("Videos").document(videoId)
-                db.runTransaction { txn ->
-                    val snap = txn.get(videoRef)
-                    if (!snap.exists()) return@runTransaction
-                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
-                    val currentCount = (snap.getLong("commentsCount") ?: 0L).coerceAtLeast(0L)
-                    txn.update(
-                        videoRef,
-                        mapOf(
-                            "commentsCount" to (currentCount + 1L),
-                            "updatedAt" to FieldValue.serverTimestamp(),
+                val ownerNow = isCurrentUserOwner()
+                runCatching {
+                    db.runTransaction { txn ->
+                        val snap = txn.get(videoRef)
+                        if (!snap.exists()) return@runTransaction
+                        val status = snap.getString("status").orEmpty()
+                        val videoOwnerId = snap.getString("userId").orEmpty()
+                        if (status != "approved" && !ownerNow && videoOwnerId != uid) return@runTransaction
+                        val currentCount = readLongField(snap, "commentsCount")
+                        txn.update(
+                            videoRef,
+                            mapOf(
+                                "commentsCount" to (currentCount + 1L),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
                         )
-                    )
-                }.await()
+                    }.await()
+                }.onFailure { err ->
+                    Log.w("KabrazoFeed", "Comment counter increment failed for $videoId: ${err.message}")
+                }
             }
             Result.success(ref.id)
         } catch (e: CancellationException) {
@@ -1362,20 +1601,28 @@ class IndiaTikTokRepository(
             db.collection("Comments").document(commentId).delete().await()
             if (updateCounter && !videoId.startsWith("preview_")) {
                 val videoRef = db.collection("Videos").document(videoId)
-                db.runTransaction { txn ->
-                    val snap = txn.get(videoRef)
-                    if (!snap.exists()) return@runTransaction
-                    if (snap.getString("status").orEmpty() != "approved") return@runTransaction
-                    val currentCount = snap.getLong("commentsCount") ?: 0L
-                    val nextCount = safeDecrementedCount(currentCount) ?: return@runTransaction
-                    txn.update(
-                        videoRef,
-                        mapOf(
-                            "commentsCount" to nextCount,
-                            "updatedAt" to FieldValue.serverTimestamp(),
+                val uid = auth.currentUser?.uid.orEmpty()
+                val ownerNow = isCurrentUserOwner()
+                runCatching {
+                    db.runTransaction { txn ->
+                        val snap = txn.get(videoRef)
+                        if (!snap.exists()) return@runTransaction
+                        val status = snap.getString("status").orEmpty()
+                        val videoOwnerId = snap.getString("userId").orEmpty()
+                        if (status != "approved" && !ownerNow && videoOwnerId != uid) return@runTransaction
+                        val currentCount = readLongField(snap, "commentsCount")
+                        val nextCount = safeDecrementedCount(currentCount) ?: return@runTransaction
+                        txn.update(
+                            videoRef,
+                            mapOf(
+                                "commentsCount" to nextCount,
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
                         )
-                    )
-                }.await()
+                    }.await()
+                }.onFailure { err ->
+                    Log.w("KabrazoFeed", "Comment counter decrement failed for $videoId: ${err.message}")
+                }
             }
         }
 
@@ -1900,29 +2147,67 @@ class IndiaTikTokRepository(
                     cleanType == "promo_video" ||
                     mimeType.trim().lowercase().startsWith("video/")
                 if (isVideoUpload) {
-                    val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
-                        context = appContext,
-                        localUriString = localUriHint,
-                        mimeType = mimeType.ifBlank { "video/mp4" },
-                        fileName = fileName,
-                        sizeBytes = sizeBytes,
-                        onProgress = { fraction, _, _ -> onProgress(fraction) },
-                    )
-                    val uploaded = uploadRes.getOrElse { err ->
-                        return Result.failure(
-                            IllegalStateException(
-                                com.example.ui.util.MediaPickerHelper.formatUploadThrowable(
-                                    err,
-                                    "Cloudinary video upload failed.",
-                                ),
-                                err,
-                            )
+                    var tempCompressed: File? = null
+                    try {
+                        val parsedUri = Uri.parse(localUriHint)
+                        val resolvedBytes = CloudinaryVideoUploader.resolveUriSizeBytes(appContext, parsedUri, sizeBytes)
+                        var targetUri = localUriHint
+                        var targetMime = mimeType.ifBlank { "video/mp4" }
+                        var targetName = fileName
+                        var targetBytes = resolvedBytes
+                        if (VideoCompressor.needsCompression(targetBytes)) {
+                            val ctx = appContext ?: return Result.failure(VideoTooBigException())
+                            val compressed = VideoCompressor.compressTo720pH264(
+                                context = ctx,
+                                inputUri = parsedUri,
+                                originalSizeBytes = targetBytes,
+                                onProgress = { fraction, _ -> onProgress(fraction * 0.5f) },
+                            ).getOrElse {
+                                return Result.failure(VideoTooBigException(cause = it))
+                            }
+                            if (VideoCompressor.exceedsCloudinaryLimit(compressed.compressedBytes)) {
+                                runCatching { compressed.outputFile.delete() }
+                                return Result.failure(VideoTooBigException())
+                            }
+                            tempCompressed = compressed.outputFile
+                            targetUri = Uri.fromFile(compressed.outputFile).toString()
+                            targetMime = "video/mp4"
+                            targetName = VideoCompressor.buildCompressedFileName(fileName)
+                            targetBytes = compressed.compressedBytes
+                        } else if (VideoCompressor.exceedsCloudinaryLimit(targetBytes)) {
+                            return Result.failure(VideoTooBigException())
+                        }
+                        val uploadRes = CloudinaryVideoUploader.uploadVideoUri(
+                            context = appContext,
+                            localUriString = targetUri,
+                            mimeType = targetMime,
+                            fileName = targetName,
+                            sizeBytes = targetBytes,
+                            onProgress = { fraction, _, _ ->
+                                onProgress(if (tempCompressed != null) 0.5f + fraction * 0.5f else fraction)
+                            },
                         )
+                        val uploaded = uploadRes.getOrElse { err ->
+                            if (VideoCompressor.isCloudinarySizeLimitError(err)) {
+                                return Result.failure(VideoTooBigException(cause = err))
+                            }
+                            return Result.failure(
+                                IllegalStateException(
+                                    com.example.ui.util.MediaPickerHelper.formatUploadThrowable(
+                                        err,
+                                        "Cloudinary video upload failed.",
+                                    ),
+                                    err,
+                                )
+                            )
+                        }
+                        remoteUrl = uploaded.secureUrl
+                        storagePath = uploaded.publicId
+                        storageSynced = true
+                        storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
+                    } finally {
+                        runCatching { tempCompressed?.delete() }
                     }
-                    remoteUrl = uploaded.secureUrl
-                    storagePath = uploaded.publicId
-                    storageSynced = true
-                    storageNote = "Uploaded to Cloudinary (public_id: ${uploaded.publicId})."
                 } else {
                     val targetPath = FirebaseStorageHelper.buildOwnerMediaPath(docRef.id, fileName)
                     val uploadRes = FirebaseStorageHelper.uploadLocalUri(
@@ -2119,6 +2404,361 @@ class IndiaTikTokRepository(
         ).await()
         writeOwnerDeleteLog("ad_campaign", ad.id, ad.title, uid, email, "restored", dateLabel)
         writeAuditLog(uid, email, "restore_ad_campaign", ad.id, "soft_deleted", "restored_paused")
+    }
+
+    suspend fun createOwnerAd(
+        title: String,
+        targetUrl: String,
+        startDate: String,
+        endDate: String,
+        localUriString: String,
+        mimeType: String,
+        fileName: String,
+        sizeBytes: Long,
+        appContext: Context?,
+        onProgress: (Float?, String) -> Unit = { _, _ -> },
+    ): Result<Pair<AdRecord, OwnerMediaRecord>> {
+        val uid = requireUid()
+        val email = auth.currentUser?.email.orEmpty()
+        if (!isCurrentUserOwner()) {
+            return Result.failure(SecurityException("Owner authorization required."))
+        }
+        val cleanTitle = title.trim()
+        if (cleanTitle.length !in 2..100) {
+            return Result.failure(IllegalArgumentException("Ad title must be between 2 and 100 characters."))
+        }
+        val cleanUri = localUriString.trim()
+        if (cleanUri.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please choose a video or image from your phone."))
+        }
+        val rawUrl = targetUrl.trim()
+        if (rawUrl.isNotBlank() && !com.example.ui.util.OwnerAdPlaybackHelper.isSafeClickUrl(rawUrl)) {
+            return Result.failure(IllegalArgumentException("Link must start with https:// or http:// (or leave it blank)."))
+        }
+        val cleanStart = startDate.trim().ifBlank { com.example.ui.util.OwnerAdPlaybackHelper.todayIsoDate() }.take(32)
+        val cleanEnd = endDate.trim().take(32)
+        val isoRegex = Regex("""^\d{4}-\d{2}-\d{2}$""")
+        if (!isoRegex.matches(cleanStart)) {
+            return Result.failure(IllegalArgumentException("Start date must be YYYY-MM-DD."))
+        }
+        if (cleanEnd.isNotBlank() && !isoRegex.matches(cleanEnd)) {
+            return Result.failure(IllegalArgumentException("End date must be YYYY-MM-DD or left blank."))
+        }
+        if (cleanEnd.isNotBlank() && cleanEnd < cleanStart) {
+            return Result.failure(IllegalArgumentException("End date cannot be before start date."))
+        }
+
+        val isImage = mimeType.trim().lowercase().startsWith("image/") ||
+            MediaPickerHelper.isSupportedPhoto(mimeType, fileName)
+        val mediaTypeLabel = if (isImage) "image" else "video"
+        val ownerMediaType = if (isImage) "image" else "ad_video"
+
+        val mediaRef = db.collection("OwnerMedia").document()
+        val adRef = db.collection("Ads").document()
+        var tempCompressed: File? = null
+
+        return try {
+            val uploadedResult: CloudinaryUploadResult
+            var uploadedBytes = sizeBytes.coerceAtLeast(0L)
+            val parsedUri = Uri.parse(cleanUri)
+
+            if (isImage) {
+                onProgress(0.05f, "Uploading ad image… 5%")
+                val imgRes = CloudinaryVideoUploader.uploadImageUri(
+                    context = appContext,
+                    localUriString = cleanUri,
+                    mimeType = mimeType.ifBlank { "image/jpeg" },
+                    fileName = fileName.ifBlank { "kabrazo_ad.jpg" },
+                    sizeBytes = sizeBytes,
+                    onProgress = { fraction, _, total ->
+                        if (total > 0L) uploadedBytes = total
+                        val pct = (fraction * 90f).toInt().coerceIn(0, 90)
+                        onProgress(fraction * 0.9f, "Uploading ad image… $pct%")
+                    },
+                )
+                uploadedResult = imgRes.getOrElse { err ->
+                    return Result.failure(
+                        IllegalStateException(
+                            MediaPickerHelper.formatUploadThrowable(err, "Ad image upload failed."),
+                            err,
+                        )
+                    )
+                }
+            } else {
+                val resolvedBytes = CloudinaryVideoUploader.resolveUriSizeBytes(appContext, parsedUri, sizeBytes)
+                var targetUri = cleanUri
+                var targetMime = mimeType.ifBlank { "video/mp4" }
+                var targetName = fileName.ifBlank { "kabrazo_ad.mp4" }
+                var targetBytes = resolvedBytes
+                if (VideoCompressor.needsCompression(targetBytes)) {
+                    val ctx = appContext ?: return Result.failure(VideoTooBigException())
+                    onProgress(0f, "Compressing video… 0%")
+                    val compressed = VideoCompressor.compressTo720pH264(
+                        context = ctx,
+                        inputUri = parsedUri,
+                        originalSizeBytes = targetBytes,
+                        onProgress = { fraction, _ ->
+                            val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+                            onProgress(fraction * 0.45f, "Compressing video… $pct%")
+                        },
+                    ).getOrElse { err ->
+                        return Result.failure(VideoTooBigException(cause = err))
+                    }
+                    if (VideoCompressor.exceedsCloudinaryLimit(compressed.compressedBytes)) {
+                        runCatching { compressed.outputFile.delete() }
+                        return Result.failure(VideoTooBigException())
+                    }
+                    tempCompressed = compressed.outputFile
+                    targetUri = Uri.fromFile(compressed.outputFile).toString()
+                    targetMime = "video/mp4"
+                    targetName = VideoCompressor.buildCompressedFileName(targetName)
+                    targetBytes = compressed.compressedBytes
+                } else if (VideoCompressor.exceedsCloudinaryLimit(targetBytes)) {
+                    return Result.failure(VideoTooBigException())
+                }
+                uploadedBytes = targetBytes
+                onProgress(if (tempCompressed != null) 0.45f else 0.05f, "Uploading ad video… 0%")
+                val vidRes = CloudinaryVideoUploader.uploadVideoUri(
+                    context = appContext,
+                    localUriString = targetUri,
+                    mimeType = targetMime,
+                    fileName = targetName,
+                    sizeBytes = targetBytes,
+                    onProgress = { fraction, _, total ->
+                        if (total > 0L) uploadedBytes = total
+                        val base = if (tempCompressed != null) 0.45f else 0f
+                        val span = if (tempCompressed != null) 0.45f else 0.9f
+                        val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+                        onProgress(base + fraction * span, "Uploading ad video… $pct%")
+                    },
+                )
+                uploadedResult = vidRes.getOrElse { err ->
+                    if (VideoCompressor.isCloudinarySizeLimitError(err)) {
+                        return Result.failure(VideoTooBigException(cause = err))
+                    }
+                    return Result.failure(
+                        IllegalStateException(
+                            MediaPickerHelper.formatUploadThrowable(err, "Ad video upload failed."),
+                            err,
+                        )
+                    )
+                }
+            }
+
+            onProgress(0.92f, "Saving ad campaign…")
+            val secureUrl = uploadedResult.secureUrl.trim()
+            val publicId = uploadedResult.publicId.trim()
+            val thumbnailUrl = if (isImage) secureUrl else VideoThumbnailHelper.deriveCloudinaryThumbnailUrl(secureUrl)
+            val safeSize = uploadedBytes.coerceIn(0L, 524_288_000L)
+            val safeFileName = fileName.trim().ifBlank { if (isImage) "ad_image.jpg" else "ad_video.mp4" }.take(200)
+            val safeMime = mimeType.trim().ifBlank { if (isImage) "image/jpeg" else "video/mp4" }.take(80)
+
+            // Save matching OwnerMedia doc so Uploaded Owner Media count increases immediately
+            mediaRef.set(
+                mapOf(
+                    "fileName" to safeFileName,
+                    "mediaType" to ownerMediaType,
+                    "mimeType" to safeMime,
+                    "sizeBytes" to safeSize,
+                    "localUriHint" to cleanUri.take(1000),
+                    "remoteUrl" to secureUrl.take(1000),
+                    "storagePath" to publicId.take(500),
+                    "storageSynced" to true,
+                    "title" to cleanTitle.take(120),
+                    "description" to rawUrl.take(500),
+                    "active" to true,
+                    "deleted" to false,
+                    "deletedAt" to "",
+                    "uploadedByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+
+            val baseAdPayload = hashMapOf<String, Any>(
+                "advertiserId" to uid,
+                "title" to cleanTitle,
+                "headline" to "",
+                "targetUrl" to rawUrl.take(500),
+                "budgetInr" to 0.0,
+                "status" to "approved",
+                "rejectionReason" to "",
+                "impressions" to 0L,
+                "clicks" to 0L,
+                "skipCount" to 0L,
+                "campaignStatus" to "active",
+                "startDate" to cleanStart,
+                "endDate" to cleanEnd,
+                "dailyLimit" to 0L,
+                "totalLimit" to 0L,
+                "deleted" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            val fullAdPayload = HashMap(baseAdPayload).apply {
+                put("mediaUrl", secureUrl.take(1000))
+                put("mediaType", mediaTypeLabel)
+                put("thumbnailUrl", thumbnailUrl.take(1000))
+                put("publicId", publicId.take(500))
+                put("ownerMediaId", mediaRef.id)
+            }
+
+            try {
+                adRef.set(fullAdPayload).await()
+            } catch (err: Throwable) {
+                if (!isPermissionDeniedError(err)) throw err
+                // Fallback for older deployed firestore.rules that require pending on create & omit extra media fields
+                val legacyCreatePayload = HashMap(baseAdPayload).apply {
+                    put("status", "pending")
+                    put("campaignStatus", "pending")
+                }
+                adRef.set(legacyCreatePayload).await()
+                adRef.update(
+                    mapOf(
+                        "status" to "approved",
+                        "campaignStatus" to "active",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+
+            onProgress(1f, "Ad uploaded and active!")
+            runCatching {
+                writeAuditLog(uid, email, "create_owner_ad", adRef.id, "none", "active media=${mediaRef.id} ${cleanTitle.take(60)}")
+            }
+
+            val createdAd = AdRecord(
+                id = adRef.id,
+                advertiserId = uid,
+                title = cleanTitle,
+                targetUrl = rawUrl,
+                budgetInr = 0.0,
+                status = "approved",
+                campaignStatus = "active",
+                startDate = cleanStart,
+                endDate = cleanEnd,
+                mediaUrl = secureUrl,
+                mediaType = mediaTypeLabel,
+                thumbnailUrl = thumbnailUrl,
+                publicId = publicId,
+                ownerMediaId = mediaRef.id,
+                deleted = false,
+            )
+            val createdMedia = OwnerMediaRecord(
+                id = mediaRef.id,
+                fileName = safeFileName,
+                mediaType = ownerMediaType,
+                mimeType = safeMime,
+                sizeBytes = safeSize,
+                localUriHint = cleanUri,
+                remoteUrl = secureUrl,
+                storagePath = publicId,
+                storageSynced = true,
+                title = cleanTitle,
+                description = rawUrl,
+                active = true,
+                deleted = false,
+                uploadedByUid = uid,
+            )
+            Result.success(createdAd to createdMedia)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            handleFirestoreError(t, OperationType.CREATE, adRef.path)
+            if (VideoCompressor.isCloudinarySizeLimitError(t)) {
+                Result.failure(VideoTooBigException(cause = t))
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        MediaPickerHelper.formatUploadThrowable(t, "Ad upload failed."),
+                        t,
+                    )
+                )
+            }
+        } finally {
+            runCatching { tempCompressed?.delete() }
+        }
+    }
+
+    suspend fun toggleOwnerAdActive(ad: AdRecord, active: Boolean): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Ads/${ad.id}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            val nextStatus = if (active) "active" else "paused"
+            val updates = mutableMapOf<String, Any>(
+                "campaignStatus" to nextStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (active && ad.status != "approved") {
+                updates["status"] = "approved"
+            }
+            db.collection("Ads").document(ad.id).update(updates).await()
+            if (ad.ownerMediaId.isNotBlank()) {
+                runCatching {
+                    db.collection("OwnerMedia").document(ad.ownerMediaId).update(
+                        mapOf("active" to active, "updatedAt" to FieldValue.serverTimestamp())
+                    ).await()
+                }
+            }
+            writeAuditLog(uid, email, "toggle_owner_ad", ad.id, ad.campaignStatus, nextStatus)
+        }
+
+    suspend fun deleteOwnerAd(ad: AdRecord, dateLabel: String): Result<Unit> =
+        runSafe(OperationType.UPDATE, "Ads/${ad.id}") {
+            val uid = requireUid()
+            val email = auth.currentUser?.email.orEmpty()
+            check(isCurrentUserOwner()) { "Owner authorization required." }
+            db.collection("Ads").document(ad.id).update(
+                mapOf(
+                    "deleted" to true,
+                    "campaignStatus" to "stopped",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            if (ad.ownerMediaId.isNotBlank()) {
+                runCatching {
+                    db.collection("OwnerMedia").document(ad.ownerMediaId).update(
+                        mapOf(
+                            "deleted" to true,
+                            "active" to false,
+                            "deletedAt" to dateLabel.take(64),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+                }
+            }
+            writeOwnerDeleteLog("ad_campaign", ad.id, ad.title, uid, email, "soft_deleted", dateLabel)
+            writeAuditLog(uid, email, "delete_owner_ad", ad.id, ad.campaignStatus, "soft_deleted")
+        }
+
+    suspend fun recordAdEvent(adId: String, eventType: String, currentCount: Long) {
+        if (adId.isBlank()) return
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            val fieldName = when (eventType) {
+                "impression" -> "impressions"
+                "click" -> "clicks"
+                "skip" -> "skipCount"
+                else -> return
+            }
+            if (eventType == "impression" || eventType == "click") {
+                db.collection("AdEvents").document().set(
+                    mapOf(
+                        "adId" to adId.take(128),
+                        "userId" to uid,
+                        "eventType" to eventType,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            db.collection("Ads").document(adId).update(
+                mapOf(
+                    fieldName to (currentCount.coerceAtLeast(0L) + 1L),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+        }
     }
 
     private suspend fun writeOwnerDeleteLog(

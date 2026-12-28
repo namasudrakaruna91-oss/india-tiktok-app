@@ -270,8 +270,14 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                     }
 
                     lastResultMsg?.let { (ok, msg) ->
-                        Surface(color = (if (ok) SuccessGreen else CrimsonPrimary).copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = if (ok) SuccessGreen else CrimsonPrimary, modifier = Modifier.padding(10.dp))
+                        val isTooBig = !ok && com.example.ui.util.VideoCompressor.isVideoTooBigErrorCodeOrMessage("", msg)
+                        val bannerColor = when {
+                            ok -> SuccessGreen
+                            isTooBig -> WarningAmber
+                            else -> CrimsonPrimary
+                        }
+                        Surface(color = bannerColor.copy(alpha = 0.14f), shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = bannerColor, modifier = Modifier.padding(10.dp))
                         }
                     }
 
@@ -305,6 +311,8 @@ fun OwnerMediaUploadTab(vm: AppViewModel) {
                                 lastResultMsg = ok to if (ok) {
                                     val mode = if (synced) "CLOUD SYNCED" else "LOCAL METADATA ONLY (enable Storage bucket)"
                                     "Saved (ID: $info) · $mode · Status: INACTIVE."
+                                } else if (com.example.ui.util.VideoCompressor.isVideoTooBigErrorCodeOrMessage("", info)) {
+                                    com.example.ui.util.VideoCompressor.VIDEO_TOO_BIG_MESSAGE
                                 } else {
                                     "Upload failed: $info"
                                 }
