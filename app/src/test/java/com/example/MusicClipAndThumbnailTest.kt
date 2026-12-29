@@ -18,8 +18,8 @@ import java.io.IOException
 class MusicClipAndThumbnailTest {
 
     @Test
-    fun clipWindowSupports15s30s60s120sAndPreservesStartOnShortPreview() {
-        assertEquals(listOf(15L, 30L, 60L, 120L), MusicClipHelper.CLIP_DURATION_OPTIONS_SEC)
+    fun clipWindowSupports15s60s120sAndPreservesStartOnShortPreview() {
+        assertEquals(listOf(15L, 60L, 120L), MusicClipHelper.CLIP_DURATION_OPTIONS_SEC)
 
         // 240s song, 15s clip starting at 45s
         val w15 = MusicClipHelper.computeClipWindow(
@@ -78,8 +78,8 @@ class MusicClipAndThumbnailTest {
             durationSec = 268L, // 4:28 full song length
             audioUrl = "https://audio-ssl.itunes.apple.com/preview.m4a",
         )
-        assertEquals(30L, MusicClipHelper.effectiveClipDurationSec(fullTrack))
-        assertEquals("30s clip", MusicClipHelper.formatSongRowClipLabel(fullTrack))
+        assertEquals(120L, MusicClipHelper.effectiveClipDurationSec(fullTrack))
+        assertEquals("120s clip", MusicClipHelper.formatSongRowClipLabel(fullTrack))
         assertFalse(MusicClipHelper.formatSongRowClipLabel(fullTrack).contains("4:28"))
 
         assertEquals("Clip: 0:05 to 0:35", MusicClipHelper.formatClipTiming(5L, 30L))
@@ -89,7 +89,7 @@ class MusicClipAndThumbnailTest {
         assertEquals(15L, MusicClipHelper.effectiveClipDurationSec(selected15))
         assertEquals("15s clip", MusicClipHelper.formatSongRowClipLabel(selected15))
         assertEquals("0:10–0:25 (15s)", MusicClipHelper.formatClipBadge(10L, 15L))
-        assertEquals("30s clip", MusicClipHelper.formatClipBadge(0L, 30L))
+        assertEquals("120s clip", MusicClipHelper.formatClipBadge(0L, 120L))
     }
 
     @Test

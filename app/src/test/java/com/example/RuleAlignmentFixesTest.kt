@@ -82,15 +82,16 @@ class RuleAlignmentFixesTest {
     }
 
     @Test
-    fun `video upload duration limit enforces max 180 seconds (3 minutes)`() {
-        assertEquals(180L, com.example.data.FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
+    fun `video upload duration limit enforces max 120 seconds (2 minutes)`() {
+        assertEquals(120L, com.example.data.FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
         assertTrue(com.example.data.FirebaseStorageHelper.validateVideoDuration(0L).isSuccess)
         assertTrue(com.example.data.FirebaseStorageHelper.validateVideoDuration(59L).isSuccess)
-        assertTrue(com.example.data.FirebaseStorageHelper.validateVideoDuration(180L).isSuccess)
+        assertTrue(com.example.data.FirebaseStorageHelper.validateVideoDuration(120L).isSuccess)
 
-        val oneEightyOne = com.example.data.FirebaseStorageHelper.validateVideoDuration(181L)
-        assertTrue(oneEightyOne.isFailure)
-        assertTrue(oneEightyOne.exceptionOrNull()?.message.orEmpty().contains("180"))
+        val oneTwentyOne = com.example.data.FirebaseStorageHelper.validateVideoDuration(121L)
+        assertTrue(oneTwentyOne.isFailure)
+        assertTrue(oneTwentyOne.exceptionOrNull()?.message.orEmpty().contains("120"))
+        assertTrue(oneTwentyOne.exceptionOrNull()?.message.orEmpty().contains("trim", ignoreCase = true))
 
         val oldSixHundred = com.example.data.FirebaseStorageHelper.validateVideoDuration(600L)
         assertTrue(oldSixHundred.isFailure)

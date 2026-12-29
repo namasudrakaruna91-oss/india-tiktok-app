@@ -26,12 +26,12 @@ data class MusicClipWindow(
 )
 
 /**
- * Pure helper for short trending song clip windows (15s, 30s, 60s) used across Pick Music
+ * Pure helper for song clip windows (15s, 60s, 120s) used across Pick Music
  * preview, in-app camera recording, upload persistence, and feed playback.
  */
 object MusicClipHelper {
-    val CLIP_DURATION_OPTIONS_SEC: List<Long> = listOf(15L, 30L, 60L, 120L)
-    const val DEFAULT_CLIP_DURATION_SEC: Long = 30L
+    val CLIP_DURATION_OPTIONS_SEC: List<Long> = listOf(15L, 60L, 120L)
+    const val DEFAULT_CLIP_DURATION_SEC: Long = 120L
 
     fun computeClipWindow(
         trackDurationMs: Long,
@@ -125,11 +125,11 @@ data class MusicTrimRange(
 
 /**
  * Pure helper for exact START/END dual-handle music trimming on the full track timeline.
- * Supports arbitrary segments from 1 second up to the track duration (or 180s max video length).
+ * Supports arbitrary segments from 1 second up to the track duration (or 120s max video length).
  */
 object MusicTrimHelper {
     const val MIN_TRIM_DURATION_SEC: Long = 1L
-    const val MAX_TRIM_DURATION_SEC: Long = 180L
+    const val MAX_TRIM_DURATION_SEC: Long = 120L
 
     fun clampTrimRange(
         trackDurationSec: Long,

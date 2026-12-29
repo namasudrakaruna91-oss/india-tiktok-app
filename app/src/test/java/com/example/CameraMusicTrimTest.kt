@@ -21,21 +21,22 @@ import org.robolectric.annotation.Config
 class CameraMusicTrimTest {
 
     @Test
-    fun `camera recording allows 30s 60s 120s and 180s and auto stops at 180s`() {
-        assertEquals(180L, CameraRecordingHelper.MAX_RECORDING_DURATION_SEC)
-        listOf(30L, 60L, 120L, 180L).forEach { sec ->
+    fun `camera recording allows up to 120s and auto stops at 120s`() {
+        assertEquals(120L, CameraRecordingHelper.MAX_RECORDING_DURATION_SEC)
+        listOf(30L, 60L, 90L, 120L).forEach { sec ->
             assertTrue("Expected $sec s to be allowed", CameraRecordingHelper.isDurationAllowed(sec))
             assertTrue("Expected upload validation to accept $sec s", FirebaseStorageHelper.validateVideoDuration(sec).isSuccess)
         }
-        assertFalse(CameraRecordingHelper.isDurationAllowed(181L))
-        assertTrue(FirebaseStorageHelper.validateVideoDuration(181L).isFailure)
+        assertFalse(CameraRecordingHelper.isDurationAllowed(121L))
+        val overTwoMin = FirebaseStorageHelper.validateVideoDuration(121L)
+        assertTrue(overTwoMin.isFailure)
+        assertTrue(overTwoMin.exceptionOrNull()?.message.orEmpty().contains("trim", ignoreCase = true))
 
         assertFalse(CameraRecordingHelper.shouldAutoStop(30L))
         assertFalse(CameraRecordingHelper.shouldAutoStop(60L))
-        assertFalse(CameraRecordingHelper.shouldAutoStop(120L))
-        assertFalse(CameraRecordingHelper.shouldAutoStop(179L))
+        assertFalse(CameraRecordingHelper.shouldAutoStop(119L))
+        assertTrue(CameraRecordingHelper.shouldAutoStop(120L))
         assertTrue(CameraRecordingHelper.shouldAutoStop(180L))
-        assertTrue(CameraRecordingHelper.shouldAutoStop(185L))
     }
 
     @Test
@@ -44,7 +45,6 @@ class CameraMusicTrimTest {
         assertEquals("00:30", CameraRecordingHelper.formatMmSs(30L))
         assertEquals("01:00", CameraRecordingHelper.formatMmSs(60L))
         assertEquals("02:00", CameraRecordingHelper.formatMmSs(120L))
-        assertEquals("03:00", CameraRecordingHelper.formatMmSs(180L))
 
         // Record 30s, pause for 45s, resume for 30s => total active is 60s (01:00)
         val afterFirst = CameraRecordingHelper.computeElapsedMs(0L, 1_000L, 31_000L, isPaused = false)
@@ -53,8 +53,8 @@ class CameraMusicTrimTest {
         assertEquals(30_000L, whilePaused)
         val afterResume = CameraRecordingHelper.computeElapsedSec(whilePaused, 76_000L, 106_000L, isPaused = false)
         assertEquals(60L, afterResume)
-        assertEquals(0.5f, CameraRecordingHelper.computeRecordingProgress(90L), 0.001f)
-        assertEquals(1.0f, CameraRecordingHelper.computeRecordingProgress(180L), 0.001f)
+        assertEquals(0.5f, CameraRecordingHelper.computeRecordingProgress(60L), 0.001f)
+        assertEquals(1.0f, CameraRecordingHelper.computeRecordingProgress(120L), 0.001f)
     }
 
     @Test
@@ -189,14 +189,14 @@ class CameraMusicTrimTest {
         assertEquals(55_000L, window.durationMs)
         assertTrue(window.isTrimmed)
 
-        // End cannot exceed 180s segment length or track duration
+        // End cannot exceed 120s segment length or track duration
         val overMax = MusicTrimHelper.clampTrimRange(
             trackDurationSec = 300L,
             requestedStartSec = 10L,
             requestedEndSec = 260L,
         )
-        assertEquals(180L, overMax.durationSec)
-        assertEquals(190L, overMax.endSec)
+        assertEquals(120L, overMax.durationSec)
+        assertEquals(130L, overMax.endSec)
     }
 
     @Test
@@ -235,5 +235,36 @@ class CameraMusicTrimTest {
                 hasHeadsetConnected = true,
             )
         )
+    }
+
+    @Test
+    fun `online music merge prioritizes full-length Audius songs over short iTunes previews`() {
+        val itunesShort = listOf(
+            MusicTrackRecord(
+                id = "itunes_1",
+                title = "Mayabini",
+                singer = "Zubeen Garg",
+                durationSec = 30L,
+                audioUrl = "https://audio-ssl.itunes.apple.com/1.m4a",
+            ),
+            MusicTrackRecord(
+                id = "itunes_2",
+                title = "Only Preview",
+                singer = "Artist B",
+                durationSec = 30L,
+                audioUrl = "https://audio-ssl.itunes.apple.com/2.m4a",
+            ),
+        )
+        val audiusFull = listOf(
+            MusicTrackRecord(
+                id = "audius_1",
+                title = "mayabini",
+                singer = "zubeen garg",
+                durationSec = 240L,
+                audioUrl = "https://api.audius.co/v1/tracks/1/stream?app_name=KABRAZO",
+            ),
+        )
+        val merged = OnlineMusicSearchCoordinator.mergeOnlineTracks(itunesShort, audiusFull)
+        assertEquals(listOf("audius_1", "itunes_2"), merged.map { it.id })
     }
 }

@@ -129,6 +129,7 @@ import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.util.OwnerAdPlaybackHelper
+import com.example.ui.util.ShortsPlayerHelper
 import com.example.ui.viewmodel.AppViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -469,6 +470,22 @@ fun VerticalFeedScreen(
                 },
                 onVideoViewed = { vm.recordView(video) },
                 onTelemetry = { vm.updateVideoTelemetry(it) },
+                onUseSound = if (ShortsPlayerHelper.canReuseVideoSound(video)) {
+                    {
+                        vm.recordTouchEvent()
+                        soundEffects.playTap()
+                        val reusable = ShortsPlayerHelper.buildReusableMusicTrack(video, musicTracks)
+                        if (reusable != null && reusable.audioUrl.isNotBlank()) {
+                            vm.selectMusicForUpload(reusable)
+                            vm.showFeedbackMessage("Sound selected: ${reusable.title}")
+                        } else if (video.songTitle.isNotBlank()) {
+                            vm.showFeedbackMessage("Search \"${video.songTitle}\" in Upload Music to attach this song.")
+                        }
+                        onNavigate(AppRoute.UPLOAD, "")
+                    }
+                } else {
+                    null
+                },
             )
         }
 

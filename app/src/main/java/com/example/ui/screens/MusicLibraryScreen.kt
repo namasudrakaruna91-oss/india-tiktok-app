@@ -877,7 +877,7 @@ fun MusicTrackCard(
 ) {
     val context = LocalContext.current
     val durationLabel = remember(track.id, track.durationSec) {
-        if (track.durationSec > 0L) CameraRecordingHelper.formatMmSs(track.durationSec) else "00:30"
+        if (track.durationSec > 0L) CameraRecordingHelper.formatMmSs(track.durationSec) else "02:00"
     }
     val artistAndAlbum = remember(track.singer, track.album) {
         if (track.album.isNotBlank()) "${track.singer} · ${track.album}" else track.singer
@@ -1168,13 +1168,13 @@ private fun SongClipSelectorContent(
     }
     val timelineDurationSec = maxOf(
         detectedDurationSec,
-        track.durationSec.takeIf { it > 0L } ?: if (isItunesPreview) 30L else 60L,
+        track.durationSec.takeIf { it > 0L } ?: 120L,
         MusicTrimHelper.MIN_TRIM_DURATION_SEC + 1L,
     )
 
     val initialRange = remember(track.id) {
         val reqStart = track.clipStartSec.coerceAtLeast(0L)
-        val reqDur = if (track.clipDurationSec > 0L) track.clipDurationSec else minOf(30L, timelineDurationSec)
+        val reqDur = if (track.clipDurationSec > 0L) track.clipDurationSec else minOf(120L, timelineDurationSec)
         MusicTrimHelper.clampTrimRange(
             trackDurationSec = timelineDurationSec,
             requestedStartSec = reqStart,
@@ -1184,8 +1184,21 @@ private fun SongClipSelectorContent(
 
     var startSec by remember(track.id) { mutableLongStateOf(initialRange.startSec) }
     var endSec by remember(track.id) { mutableLongStateOf(initialRange.endSec) }
+    var userAdjustedTrim by remember(track.id) { mutableStateOf(false) }
     var musicVolumePct by remember(track.id) {
         mutableIntStateOf(CameraRecordingHelper.clampVolumePct(track.musicVolumePct))
+    }
+
+    LaunchedEffect(detectedDurationSec) {
+        if (!userAdjustedTrim && track.clipDurationSec <= 0L && detectedDurationSec > endSec && endSec < MusicTrimHelper.MAX_TRIM_DURATION_SEC) {
+            val next = MusicTrimHelper.clampTrimRange(
+                trackDurationSec = maxOf(timelineDurationSec, detectedDurationSec),
+                requestedStartSec = startSec,
+                requestedEndSec = minOf(MusicTrimHelper.MAX_TRIM_DURATION_SEC, detectedDurationSec),
+            )
+            startSec = next.startSec
+            endSec = next.endSec
+        }
     }
 
     val clamped = MusicTrimHelper.clampTrimRange(
@@ -1390,6 +1403,7 @@ private fun SongClipSelectorContent(
                                             requestedStartSec = candidateStart,
                                             requestedEndSec = safeEndSec,
                                         )
+                                        userAdjustedTrim = true
                                         startSec = next.startSec
                                         endSec = next.endSec
                                     },
@@ -1435,6 +1449,7 @@ private fun SongClipSelectorContent(
                                             requestedStartSec = safeStartSec,
                                             requestedEndSec = candidateEnd,
                                         )
+                                        userAdjustedTrim = true
                                         startSec = next.startSec
                                         endSec = next.endSec
                                     },
@@ -1473,6 +1488,7 @@ private fun SongClipSelectorContent(
                             requestedStartSec = range.start.roundToLong(),
                             requestedEndSec = range.endInclusive.roundToLong(),
                         )
+                        userAdjustedTrim = true
                         startSec = next.startSec
                         endSec = next.endSec
                     },
@@ -1533,9 +1549,9 @@ private fun SongClipSelectorContent(
                     )
                 }
 
-                if (isItunesPreview && (selectedDurationSec > 30L || safeEndSec > 30L)) {
+                if (isItunesPreview && playback.durationMs in 1000L until (selectedDurationSec * 1000L)) {
                     Text(
-                        text = "Note: iTunes authorized previews are typically ~30s. If the selected end exceeds the preview length, the selected portion loops seamlessly.",
+                        text = "Note: This iTunes clip is ${CameraRecordingHelper.formatMmSs(playback.durationMs / 1000L)} long and loops to fill your cut. Pick a full online (Audius) or Library song to cut up to 2:00 without looping.",
                         style = MaterialTheme.typography.labelSmall,
                         color = WarningAmber,
                     )

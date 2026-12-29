@@ -153,7 +153,7 @@ class AudiusMusicSearchService(
                         durationSec = durationSec,
                         audioUrl = streamUrl,
                         coverUrl = coverUrl,
-                        licenseNote = "Online preview · Audius",
+                        licenseNote = if (durationSec > 45L) "Full online song · Cut up to 2:00" else "Online stream · Audius",
                         copyrightConfirmed = true,
                         storageSynced = false,
                         active = true,

@@ -112,7 +112,7 @@ class ItunesAndMergedMusicSearchTest {
         val second = tracks[1]
         assertEquals("itunes_1003", second.id)
         assertEquals("", second.coverUrl)
-        assertEquals(30L, second.durationSec)
+        assertEquals(120L, second.durationSec)
         assertEquals("Music", second.category)
     }
 
@@ -316,7 +316,7 @@ class ItunesAndMergedMusicSearchTest {
             }
         """.trimIndent()
 
-        // Both succeed -> iTunes first, Audius second
+        // Both succeed -> full-length Audius first, short iTunes preview second
         val bothOk = OnlineMusicSearchCoordinator(
             itunesService = ItunesMusicSearchService { ItunesHttpResponse(200, itunesJson) },
             audiusService = AudiusMusicSearchService { ItunesHttpResponse(200, audiusJson) },
@@ -324,7 +324,7 @@ class ItunesAndMergedMusicSearchTest {
         val mergedState = bothOk.search("chaiyya", "hi", "Hindi")
         assertTrue(mergedState is MusicSearchUiState.Success)
         assertEquals(
-            listOf("itunes_501", "audius_aud_9"),
+            listOf("audius_aud_9", "itunes_501"),
             (mergedState as MusicSearchUiState.Success).tracks.map { it.id },
         )
 

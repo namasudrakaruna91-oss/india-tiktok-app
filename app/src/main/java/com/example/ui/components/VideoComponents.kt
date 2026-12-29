@@ -13,9 +13,22 @@ import android.os.Build
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +42,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,13 +56,16 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -55,18 +73,23 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -82,13 +105,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -96,6 +125,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -114,10 +144,13 @@ import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.util.FeedAndSocialHelpers
 import com.example.ui.util.MediaDownloader
 import com.example.ui.util.MusicPreviewPlayer
+import com.example.ui.util.ShortsPlayerHelper
 import com.example.ui.util.VideoPlaybackTelemetry
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import com.example.ui.util.VideoThumbnailHelper
 import com.example.ui.util.VideoThumbnailImage
 import kotlinx.coroutines.Dispatchers
@@ -402,6 +435,7 @@ fun VideoGridCard(
 }
 
 // Component 10: Vertical Video Player (Full-screen Cinema Noir TikTok Experience)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun VerticalVideoPlayer(
     video: VideoRecord,
@@ -430,11 +464,13 @@ fun VerticalVideoPlayer(
     onTelemetry: (VideoPlaybackTelemetry) -> Unit = {},
     attachedAudioUrl: String = "",
     isOwnVideo: Boolean = false,
+    onUseSound: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val isPhoto = video.mediaType.equals("photo", ignoreCase = true)
     val rawVideoUrl = remember(video.id, video.videoUrl, video.secure_url, isPhoto) {
         if (isPhoto) "" else video.videoUrl.ifBlank { video.secure_url }.trim()
@@ -450,15 +486,36 @@ fun VerticalVideoPlayer(
     var isLoading by remember(video.id, playableUrl, retryNonce) { mutableStateOf(playableUrl != null) }
     var videoError by remember(video.id, playableUrl) { mutableStateOf<String?>(null) }
     var playbackProgress by remember(video.id, retryNonce) { mutableFloatStateOf(0f) }
+    var videoDurationMs by remember(video.id, playableUrl, retryNonce) {
+        mutableLongStateOf(video.durationSec.coerceAtLeast(0L) * 1000L)
+    }
+    var isScrubbing by remember(video.id, retryNonce) { mutableStateOf(false) }
+    var scrubFraction by remember(video.id, retryNonce) { mutableFloatStateOf(0f) }
+    var selectedSpeed by remember(video.id) { mutableFloatStateOf(ShortsPlayerHelper.DEFAULT_SPEED) }
+    var isHoldFastForward by remember(video.id) { mutableStateOf(false) }
+    var lastAppliedSpeed by remember(video.id, playableUrl, retryNonce) { mutableFloatStateOf(ShortsPlayerHelper.DEFAULT_SPEED) }
+    var captionExpanded by remember(video.id) { mutableStateOf(false) }
+    var captionHasOverflow by remember(video.id) { mutableStateOf(false) }
+    var showMoreSheet by remember(video.id) { mutableStateOf(false) }
+    var heartBurstOffset by remember(video.id) { mutableStateOf<Offset?>(null) }
+    var heartBurstNonce by remember(video.id) { mutableIntStateOf(0) }
+    val heartScale = remember(video.id) { Animatable(0f) }
+    val heartAlpha = remember(video.id) { Animatable(0f) }
+    val heartRisePx = remember(video.id) { Animatable(0f) }
     var videoWidth by remember(video.id, playableUrl, retryNonce) { mutableIntStateOf(0) }
     var videoHeight by remember(video.id, playableUrl, retryNonce) { mutableIntStateOf(0) }
     var activeMediaPlayer by remember(video.id, playableUrl, retryNonce) { mutableStateOf<MediaPlayer?>(null) }
     var activeSurface by remember(video.id, playableUrl, retryNonce) { mutableStateOf<Surface?>(null) }
     var textureViewRef by remember(video.id, playableUrl, retryNonce) { mutableStateOf<TextureView?>(null) }
 
+    val effectiveSpeed = ShortsPlayerHelper.resolveEffectiveSpeed(selectedSpeed, isHoldFastForward)
+
     val currentIsActive by rememberUpdatedState(isActive)
     val currentSoundEnabled by rememberUpdatedState(soundEnabled)
     val currentPaused by rememberUpdatedState(paused)
+    val currentLiked by rememberUpdatedState(liked)
+    val currentOnLike by rememberUpdatedState(onLike)
+    val currentEffectiveSpeed by rememberUpdatedState(effectiveSpeed)
     val currentLifecycleResumed by rememberUpdatedState(lifecycleResumed)
     val currentAutoScrollEnabled by rememberUpdatedState(autoScrollEnabled)
     val currentCanAutoAdvance by rememberUpdatedState(canAutoAdvance)
@@ -589,10 +646,33 @@ fun VerticalVideoPlayer(
         }
     }
 
-    // Reset manual pause whenever the user scrolls away so returning autoplays cleanly
+    // Animate double-tap bursting heart overlay
+    LaunchedEffect(heartBurstNonce) {
+        if (heartBurstNonce <= 0) return@LaunchedEffect
+        heartScale.snapTo(0.25f)
+        heartAlpha.snapTo(1f)
+        heartRisePx.snapTo(0f)
+        launch {
+            heartScale.animateTo(1.22f, animationSpec = spring(dampingRatio = 0.45f, stiffness = 420f))
+            heartScale.animateTo(1.0f, animationSpec = tween(120))
+        }
+        delay(280L)
+        val riseTarget = with(density) { -48.dp.toPx() }
+        launch { heartRisePx.animateTo(riseTarget, animationSpec = tween(420)) }
+        heartAlpha.animateTo(0f, animationSpec = tween(420))
+        heartBurstOffset = null
+    }
+
+    // Reset manual pause / transient Shorts overlays whenever the user scrolls away
     LaunchedEffect(isActive) {
         if (!isActive) {
             paused = false
+            isHoldFastForward = false
+            isScrubbing = false
+            selectedSpeed = ShortsPlayerHelper.DEFAULT_SPEED
+            lastAppliedSpeed = ShortsPlayerHelper.DEFAULT_SPEED
+            captionExpanded = false
+            showMoreSheet = false
             playbackProgress = 0f
             autoScrollFiredForPlay = false
         } else {
@@ -645,6 +725,7 @@ fun VerticalVideoPlayer(
         videoError,
         hasAttachedMusic,
         safeAttachedAudioUrl,
+        effectiveSpeed,
     ) {
         val mp = activeMediaPlayer
         val shouldPlay = isActive && lifecycleResumed && !paused && videoError == null
@@ -657,6 +738,10 @@ fun VerticalVideoPlayer(
                 if (!mp.isPlaying) runCatching { mp.start() }
             } else {
                 if (mp.isPlaying) runCatching { mp.pause() }
+            }
+            if (abs(effectiveSpeed - lastAppliedSpeed) > 0.01f) {
+                ShortsPlayerHelper.applyMediaPlayerSpeed(mp, effectiveSpeed, shouldPlay)
+                lastAppliedSpeed = effectiveSpeed
             }
         }
 
@@ -708,13 +793,14 @@ fun VerticalVideoPlayer(
         }
     }
 
-    // Track real playback position for the Cinema Noir progress bar & auto-scroll completion fallback
-    LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, activeMediaPlayer, videoError) {
+    // Track real playback position for the Cinema Noir scrubber bar & auto-scroll completion fallback
+    LaunchedEffect(isActive, isPrepared, paused, lifecycleResumed, activeMediaPlayer, videoError, isScrubbing) {
         while (isActive && isPrepared && !paused && lifecycleResumed && videoError == null) {
             val mp = activeMediaPlayer
-            if (mp != null) {
+            if (mp != null && !isScrubbing) {
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
                 val dur = runCatching { mp.duration.toLong() }.getOrDefault(0L)
+                if (dur > 0L) videoDurationMs = dur
                 playbackProgress = FeedAndSocialHelpers.computePlaybackProgress(pos, dur)
                 if (FeedAndSocialHelpers.shouldAutoAdvanceAtPosition(
                         autoScrollEnabled = currentAutoScrollEnabled,
@@ -780,11 +866,38 @@ fun VerticalVideoPlayer(
             .fillMaxSize()
             .background(NoirBackground)
             .testTag("video_page_${video.id}")
-            .pointerInput(video.id) {
+            .pointerInput(video.id, isPhoto) {
                 detectTapGestures(
                     onTap = {
                         paused = !paused
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    onDoubleTap = { tapOffset ->
+                        heartBurstOffset = tapOffset
+                        heartBurstNonce += 1
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (ShortsPlayerHelper.shouldLikeOnDoubleTap(currentLiked)) {
+                            currentOnLike()
+                        }
+                    },
+                    onLongPress = {
+                        if (!isPhoto && !currentPaused && videoError == null) {
+                            isHoldFastForward = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+                    },
+                    onPress = {
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            if (isHoldFastForward) {
+                                isHoldFastForward = false
+                                if (hasAttachedMusic && currentSoundEnabled) {
+                                    val posMs = runCatching { activeMediaPlayer?.currentPosition?.toLong() }.getOrNull() ?: 0L
+                                    runCatching { attachedMusicPlayer.seekTo(posMs) }
+                                }
+                            }
+                        }
                     },
                 )
             },
@@ -854,15 +967,22 @@ fun VerticalVideoPlayer(
                                             videoHeight = h
                                             applyVideoTransform(this, w, h)
                                         }
+                                        val dur = runCatching { preparedMp.duration.toLong() }.getOrDefault(0L)
+                                        if (dur > 0L) videoDurationMs = dur
                                         isPrepared = true
                                         isLoading = false
                                         val shouldLoop = !(currentAutoScrollEnabled && currentCanAutoAdvance)
                                         preparedMp.isLooping = shouldLoop
                                         val vol = if (currentSoundEnabled) com.example.ui.util.CameraRecordingHelper.volumePctToFloat(video.originalAudioVolumePct) else 0f
                                         preparedMp.setVolume(vol, vol)
-                                        if (currentIsActive && currentLifecycleResumed && !currentPaused) {
+                                        val playNow = currentIsActive && currentLifecycleResumed && !currentPaused
+                                        if (playNow) {
                                             if (currentSoundEnabled) requestAudioFocusIfNeeded()
                                             runCatching { preparedMp.start() }
+                                        }
+                                        if (abs(currentEffectiveSpeed - ShortsPlayerHelper.DEFAULT_SPEED) > 0.01f) {
+                                            ShortsPlayerHelper.applyMediaPlayerSpeed(preparedMp, currentEffectiveSpeed, playNow)
+                                            lastAppliedSpeed = currentEffectiveSpeed
                                         }
                                     }
                                     mp.setOnCompletionListener { completedMp ->
@@ -1077,6 +1197,62 @@ fun VerticalVideoPlayer(
             }
         }
 
+        // Press-and-hold 2x fast-forward pill (YouTube Shorts style)
+        AnimatedVisibility(
+            visible = isHoldFastForward && !isPhoto,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(160)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 74.dp),
+        ) {
+            Surface(
+                color = Color(0xCC09090A),
+                shape = CircleShape,
+                border = BorderStroke(1.dp, CrimsonPrimary),
+                modifier = Modifier.testTag("hold_speed_2x_badge"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = "2x",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = NoirTextPrimary,
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.FastForward,
+                        contentDescription = "Fast forwarding at 2x speed",
+                        tint = CrimsonPrimary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        // Double-tap bursting heart overlay (YouTube Shorts style)
+        heartBurstOffset?.let { tapOffset ->
+            val halfHeartPx = with(density) { 46.dp.toPx() }
+            Icon(
+                imageVector = Icons.Filled.Favorite,
+                contentDescription = "Liked",
+                tint = CrimsonPrimary,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (tapOffset.x - halfHeartPx).roundToInt(),
+                            y = (tapOffset.y - halfHeartPx + heartRisePx.value).roundToInt(),
+                        )
+                    }
+                    .size(92.dp)
+                    .scale(heartScale.value)
+                    .graphicsLayer { alpha = heartAlpha.value }
+                    .testTag("double_tap_heart_overlay"),
+            )
+        }
+
         // Auto-scroll and Sound buttons have been moved into the right-side video action column
         // so the top-right corner stays completely clear for Search only.
 
@@ -1131,13 +1307,41 @@ fun VerticalVideoPlayer(
                         }
                     }
 
-                    Text(
-                        text = video.caption,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NoirTextPrimary,
-                        maxLines = if (isCompactHeight) 2 else 3,
-                        overflow = TextOverflow.Ellipsis,
+                    val maxCaptionLines = ShortsPlayerHelper.resolveMaxCaptionLines(
+                        isExpanded = captionExpanded,
+                        isCompactHeight = isCompactHeight,
                     )
+                    Column(
+                        modifier = if (captionHasOverflow || captionExpanded) {
+                            Modifier.clickable { captionExpanded = !captionExpanded }
+                        } else {
+                            Modifier
+                        },
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = video.caption,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NoirTextPrimary,
+                            maxLines = maxCaptionLines,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { result ->
+                                if (!captionExpanded && result.hasVisualOverflow) {
+                                    captionHasOverflow = true
+                                }
+                            },
+                        )
+                        if (captionHasOverflow || captionExpanded) {
+                            Text(
+                                text = if (captionExpanded) "less" else "…more",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NoirTextSecondary,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("caption_expand_toggle_${video.id}"),
+                            )
+                        }
+                    }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1156,26 +1360,38 @@ fun VerticalVideoPlayer(
                     }
 
                     if (video.songTitle.isNotBlank()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Surface(
+                            onClick = { onUseSound?.invoke() },
+                            enabled = onUseSound != null,
+                            color = Color(0x6609090A),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.8.dp, Color(0x33FFFFFF)),
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .testTag("song_pill_${video.id}"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.MusicNote,
-                                contentDescription = "Song",
-                                tint = CrimsonPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            val clipSuffix = if (video.musicClipDurationSec > 0L) {
-                                " · ${video.musicClipDurationSec}s"
-                            } else ""
-                            Text(
-                                text = (if (video.singerName.isNotBlank()) "${video.songTitle} — ${video.singerName}" else video.songTitle) + clipSuffix,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = NoirTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MusicNote,
+                                    contentDescription = "Song",
+                                    tint = CrimsonPrimary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                val clipSuffix = if (video.musicClipDurationSec > 0L) {
+                                    " · ${video.musicClipDurationSec}s"
+                                } else ""
+                                Text(
+                                    text = (if (video.singerName.isNotBlank()) "${video.songTitle} — ${video.singerName}" else video.songTitle) + clipSuffix,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = NoirTextPrimary,
+                                    maxLines = 1,
+                                    modifier = Modifier.basicMarquee(),
+                                )
+                            }
                         }
                     }
 
@@ -1201,31 +1417,95 @@ fun VerticalVideoPlayer(
                         )
                     }
 
-                    // Subtle cinema playback bar
+                    // Live scrubbing MM:SS / MM:SS pill above the interactive seek bar
+                    if (isScrubbing && videoDurationMs > 0L) {
+                        val scrubPosMs = ShortsPlayerHelper.computeSeekTargetMs(scrubFraction, videoDurationMs)
+                        Surface(
+                            color = Color(0xCC09090A),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, CrimsonPrimary),
+                            modifier = Modifier.testTag("seek_timestamp_badge"),
+                        ) {
+                            Text(
+                                text = ShortsPlayerHelper.formatSeekTimestamp(scrubPosMs, videoDurationMs),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NoirTextPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    // Interactive cinema seek / scrubber bar + speed chip + play/pause + more options
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(
+                        val displaySliderValue = if (isScrubbing) {
+                            scrubFraction.coerceIn(0f, 1f)
+                        } else {
+                            when {
+                                playableUrl != null && isPrepared -> playbackProgress.coerceIn(0f, 1f)
+                                playableUrl != null && isLoading -> 0.08f
+                                else -> 0f
+                            }
+                        }
+                        Slider(
+                            value = displaySliderValue,
+                            onValueChange = { frac ->
+                                isScrubbing = true
+                                scrubFraction = frac.coerceIn(0f, 1f)
+                            },
+                            onValueChangeFinished = {
+                                val targetMs = ShortsPlayerHelper.computeSeekTargetMs(scrubFraction, videoDurationMs)
+                                activeMediaPlayer?.let { mp ->
+                                    runCatching { mp.seekTo(targetMs.toInt()) }
+                                }
+                                if (hasAttachedMusic && currentSoundEnabled) {
+                                    runCatching { attachedMusicPlayer.seekTo(targetMs) }
+                                }
+                                playbackProgress = scrubFraction.coerceIn(0f, 1f)
+                                isScrubbing = false
+                                autoScrollFiredForPlay = false
+                            },
+                            enabled = !isPhoto && playableUrl != null && isPrepared && videoDurationMs > 0L,
+                            colors = SliderDefaults.colors(
+                                thumbColor = CrimsonPrimary,
+                                activeTrackColor = CrimsonPrimary,
+                                inactiveTrackColor = Color(0x44FFFFFF),
+                                disabledActiveTrackColor = CrimsonPrimary.copy(alpha = 0.6f),
+                                disabledInactiveTrackColor = Color(0x33FFFFFF),
+                                disabledThumbColor = Color.Transparent,
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0x44FFFFFF)),
-                        ) {
-                            Box(
+                                .testTag("video_seek_slider_${video.id}"),
+                        )
+                        if (!isPhoto) {
+                            Surface(
+                                onClick = {
+                                    selectedSpeed = ShortsPlayerHelper.nextPlaybackSpeed(selectedSpeed)
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                },
+                                color = if (abs(selectedSpeed - 1f) > 0.01f) CrimsonPrimary.copy(alpha = 0.22f) else Color(0x6609090A),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (abs(selectedSpeed - 1f) > 0.01f) CrimsonPrimary else Color(0x33FFFFFF),
+                                ),
                                 modifier = Modifier
-                                    .fillMaxWidth(
-                                        when {
-                                            playableUrl != null && isPrepared -> playbackProgress.coerceIn(0f, 1f)
-                                            playableUrl != null && isLoading -> 0.08f
-                                            else -> 0f
-                                        }
-                                    )
-                                    .height(3.dp)
-                                    .background(CrimsonPrimary),
-                            )
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("playback_speed_button_${video.id}"),
+                            ) {
+                                Text(
+                                    text = ShortsPlayerHelper.formatSpeedLabel(selectedSpeed),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirTextPrimary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                         IconButton(
                             onClick = {
@@ -1237,6 +1517,20 @@ fun VerticalVideoPlayer(
                             Icon(
                                 imageVector = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                                 contentDescription = if (paused) "Play video" else "Pause video",
+                                tint = NoirTextPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showMoreSheet = true
+                            },
+                            modifier = Modifier.testTag("more_options_button_${video.id}"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = "More video options",
                                 tint = NoirTextPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -1349,8 +1643,291 @@ fun VerticalVideoPlayer(
                             modifier = Modifier.size(22.dp),
                         )
                     }
+                    // Spinning vinyl sound disc (YouTube Shorts style)
+                    val discRotating = isActive && lifecycleResumed && !paused && videoError == null && !isPhoto
+                    val discTransition = rememberInfiniteTransition(label = "sound_disc_spin")
+                    val discAngle by discTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 360f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 4500, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "sound_disc_angle",
+                    )
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (onUseSound != null && ShortsPlayerHelper.canReuseVideoSound(video)) {
+                                onUseSound()
+                            } else {
+                                showMoreSheet = true
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color(0xFF1A1A1D),
+                        border = BorderStroke(2.dp, Color(0x66FFFFFF)),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .rotate(if (discRotating) discAngle else 0f)
+                            .testTag("sound_disc_${video.id}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.MusicNote,
+                                contentDescription = if (video.songTitle.isNotBlank()) "Use sound: ${video.songTitle}" else "Audio details",
+                                tint = CrimsonPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    if (showMoreSheet) {
+        ShortsOptionsSheet(
+            video = video,
+            isPhoto = isPhoto,
+            selectedSpeed = selectedSpeed,
+            autoScrollEnabled = autoScrollEnabled,
+            saved = saved,
+            canUseSound = onUseSound != null && ShortsPlayerHelper.canReuseVideoSound(video),
+            onDismiss = { showMoreSheet = false },
+            onSelectSpeed = { newSpeed ->
+                selectedSpeed = newSpeed
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            onToggleAutoScroll = {
+                onToggleAutoScroll()
+            },
+            onToggleSave = {
+                onSave()
+            },
+            onShare = {
+                showMoreSheet = false
+                onOpenShare()
+            },
+            onDownload = {
+                showMoreSheet = false
+                onDownload()
+            },
+            onUseSound = {
+                showMoreSheet = false
+                onUseSound?.invoke()
+            },
+            onReport = {
+                showMoreSheet = false
+                onReport()
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ShortsOptionsSheet(
+    video: VideoRecord,
+    isPhoto: Boolean,
+    selectedSpeed: Float,
+    autoScrollEnabled: Boolean,
+    saved: Boolean,
+    canUseSound: Boolean,
+    onDismiss: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    onToggleAutoScroll: () -> Unit,
+    onToggleSave: () -> Unit,
+    onShare: () -> Unit,
+    onDownload: () -> Unit,
+    onUseSound: () -> Unit,
+    onReport: () -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = NoirSurface,
+        contentColor = NoirTextPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Video Options",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = NoirTextPrimary,
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close options", tint = NoirTextSecondary)
+                }
+            }
+
+            if (!isPhoto) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.Speed, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = "Playback speed",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = NoirTextPrimary,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ShortsPlayerHelper.PLAYBACK_SPEEDS.forEach { spd ->
+                        val active = abs(selectedSpeed - spd) < 0.01f
+                        val label = ShortsPlayerHelper.formatSpeedLabel(spd)
+                        Surface(
+                            onClick = { onSelectSpeed(spd) },
+                            color = if (active) CrimsonPrimary else NoirSurfaceElevated,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, if (active) CrimsonPrimary else NoirBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("speed_option_$label"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirTextPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (video.caption.isNotBlank()) {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, NoirBorder),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "@${video.creatorUsername}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = CrimsonPrimary,
+                        )
+                        Text(
+                            text = video.caption,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NoirTextPrimary,
+                        )
+                        if (video.hashtags.isNotEmpty()) {
+                            Text(
+                                text = video.hashtags.joinToString(" ") { "#$it" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = NoirBorder)
+
+            if (canUseSound) {
+                ShortsSheetActionRow(
+                    icon = Icons.Filled.MusicNote,
+                    label = if (video.songTitle.isNotBlank()) "Use sound: ${video.songTitle}" else "Use this sound",
+                    tint = CrimsonPrimary,
+                    onClick = onUseSound,
+                    testTag = "sheet_use_sound",
+                )
+            }
+            ShortsSheetActionRow(
+                icon = if (autoScrollEnabled) Icons.Filled.SkipNext else Icons.Filled.Repeat,
+                label = if (autoScrollEnabled) "Auto-scroll: ON" else "Auto-scroll: OFF",
+                tint = if (autoScrollEnabled) CrimsonPrimary else NoirTextPrimary,
+                onClick = onToggleAutoScroll,
+                testTag = "sheet_auto_scroll",
+            )
+            ShortsSheetActionRow(
+                icon = if (saved) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                label = if (saved) "Saved" else "Save video",
+                tint = if (saved) CrimsonPrimary else NoirTextPrimary,
+                onClick = onToggleSave,
+                testTag = "sheet_save_video",
+            )
+            ShortsSheetActionRow(
+                icon = Icons.Filled.Share,
+                label = "Share / Copy link",
+                tint = NoirTextPrimary,
+                onClick = onShare,
+                testTag = "sheet_share_video",
+            )
+            if (video.downloadAllowed) {
+                ShortsSheetActionRow(
+                    icon = Icons.Filled.Download,
+                    label = "Download",
+                    tint = NoirTextPrimary,
+                    onClick = onDownload,
+                    testTag = "sheet_download_video",
+                )
+            }
+            ShortsSheetActionRow(
+                icon = Icons.Filled.Flag,
+                label = "Report",
+                tint = NoirTextSecondary,
+                onClick = onReport,
+                testTag = "sheet_report_video",
+            )
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShortsSheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = NoirTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

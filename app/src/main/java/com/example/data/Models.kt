@@ -78,7 +78,7 @@ data class VideoRecord(
     val status: String = "pending",
     val rejectionReason: String = "",
     val downloadAllowed: Boolean = true,
-    val durationSec: Long = 30L,
+    val durationSec: Long = 120L,
     val viewsCount: Long = 0L,
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,

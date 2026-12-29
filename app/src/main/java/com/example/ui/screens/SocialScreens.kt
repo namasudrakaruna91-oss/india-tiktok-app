@@ -761,6 +761,7 @@ private fun StatPill(
 fun UploadVideoScreen(
     vm: AppViewModel,
     onUploadLockChanged: (Boolean) -> Unit = {},
+    onBackgroundUploadStarted: () -> Unit = {},
     onDone: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -788,8 +789,6 @@ fun UploadVideoScreen(
     var pickedValidationError by remember { mutableStateOf<String?>(null) }
     var pickerLaunchError by remember { mutableStateOf<String?>(null) }
     var pickedSource by rememberSaveable { mutableStateOf("") }
-    var pickedLocalAudio by remember { mutableStateOf<ResolvedMediaMeta?>(null) }
-    var localAudioError by remember { mutableStateOf<String?>(null) }
     var pendingCameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
     var isInspectingMedia by remember { mutableStateOf(false) }
     var caption by rememberSaveable { mutableStateOf("") }
@@ -822,7 +821,7 @@ fun UploadVideoScreen(
                     uri = uri,
                     fallbackMime = "video/mp4",
                     sourceLabel = source,
-                    readDuration = false,
+                    readDuration = true,
                 )
                 val isImageSelection = meta.mimeType.trim().lowercase().startsWith("image/") ||
                     MediaPickerHelper.isSupportedPhoto(meta.mimeType, meta.fileName)
@@ -852,6 +851,11 @@ fun UploadVideoScreen(
                     isAvatar = false,
                     fileName = meta.fileName,
                 )
+                val durationCheck = if (meta.durationSec > 0L) {
+                    FirebaseStorageHelper.validateVideoDuration(meta.durationSec)
+                } else {
+                    Result.success(Unit)
+                }
                 val modeMismatch = if (!MediaPickerHelper.isSupportedVideo(meta.mimeType, meta.fileName)) {
                     "${FirebaseStorageHelper.VIDEO_ONLY_MESSAGE} (${meta.fileName} is not a supported video: MP4, MOV, WEBM, 3GP, MKV)."
                 } else {
@@ -861,7 +865,9 @@ fun UploadVideoScreen(
                 pickedUriString = uri.toString()
                 pickedMeta = meta
                 pickedSource = source
-                pickedValidationError = modeMismatch ?: check.exceptionOrNull()?.localizedMessage
+                pickedValidationError = modeMismatch
+                    ?: check.exceptionOrNull()?.localizedMessage
+                    ?: durationCheck.exceptionOrNull()?.localizedMessage
                 if (pickedValidationError != null) {
                     vm.showFeedbackMessage(pickedValidationError!!)
                 }
@@ -879,41 +885,6 @@ fun UploadVideoScreen(
         }
     }
 
-    fun acceptPickedAudioUri(uri: Uri, source: String) {
-        pickerLaunchError = null
-        localAudioError = null
-        val appContext = context.applicationContext
-        scope.launch {
-            try {
-                val meta = MediaPickerHelper.queryResolvedMediaMetaAsync(
-                    context = appContext,
-                    uri = uri,
-                    fallbackMime = "audio/mpeg",
-                    sourceLabel = source,
-                    readDuration = false,
-                )
-                val check = FirebaseStorageHelper.validateMusicAudio(
-                    mimeType = meta.mimeType,
-                    sizeBytes = meta.sizeBytes,
-                    fileName = meta.fileName,
-                )
-                if (check.isFailure) {
-                    localAudioPlayer.stop()
-                    pickedLocalAudio = meta
-                    localAudioError = check.exceptionOrNull()?.localizedMessage
-                } else {
-                    pickedLocalAudio = meta
-                    localAudioError = null
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                localAudioPlayer.stop()
-                localAudioError = MediaPickerHelper.formatUploadThrowable(t, "Unable to read the selected audio file.")
-            }
-        }
-    }
-
     val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) acceptPickedUri(uri, "Gallery")
     }
@@ -924,14 +895,6 @@ fun UploadVideoScreen(
 
     val allFilesPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) acceptPickedUri(uri, "All Files")
-    }
-
-    val audioOpenDocPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) acceptPickedAudioUri(uri, "Files")
-    }
-
-    val audioAllFilesPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) acceptPickedAudioUri(uri, "All Files")
     }
 
     fun openGalleryWithFallback() {
@@ -1055,17 +1018,6 @@ fun UploadVideoScreen(
         pickerLaunchError = null
     }
 
-    // Keep UploadVideoScreen pinned during active upload so AuthStateListener cannot silently unmount it
-    DisposableEffect(isUploading) {
-        onUploadLockChanged(isUploading)
-        onDispose { onUploadLockChanged(false) }
-    }
-
-    // Prevent accidental Back navigation from silently abandoning an active upload
-    BackHandler(enabled = isUploading) {
-        vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
-    }
-
     // Re-resolve metadata if Activity was recreated while a Gallery/Camera URI was already selected
     LaunchedEffect(pickedUriString) {
         val raw = pickedUriString
@@ -1073,21 +1025,6 @@ fun UploadVideoScreen(
             val restored = runCatching { Uri.parse(raw) }.getOrNull()
             if (restored != null) {
                 acceptPickedUri(restored, pickedSource.ifBlank { "Gallery" })
-            }
-        }
-    }
-
-    // Navigate Home ONLY after ALL 5 steps succeeded (auth, file read, Storage upload, 100%, Firestore doc ID).
-    // Brief pause lets the user visually confirm all 5 green steps & Document ID.
-    // On ANY failure, we NEVER navigate away.
-    LaunchedEffect(currentUploadState, stepLog) {
-        if (canNavigateHomeAfterUpload(currentUploadState, stepLog)) {
-            delay(1500L)
-            if (canNavigateHomeAfterUpload(vm.uploadState.value, vm.uploadStepLog.value)) {
-                clearPendingUpload()
-                vm.refreshProfileVideos()
-                vm.showFeedbackMessage("Upload successful")
-                onDone()
             }
         }
     }
@@ -1179,7 +1116,7 @@ fun UploadVideoScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Short Video Only (video/* · Max 3 min · 500 MB)",
+                        "Short Video Only (video/* · Max 2 min · 500 MB)",
                         color = NoirTextPrimary,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -1355,7 +1292,7 @@ fun UploadVideoScreen(
                         color = WarningAmber,
                     )
                     Text(
-                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · Max size: 500 MB (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads go live on Home immediately.",
+                        "Sirf video upload hoga (video/*). Max video length: 2 minutes (120s) · Max size: 500 MB (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads run in the background and go live on Home immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )
@@ -1536,7 +1473,7 @@ fun UploadVideoScreen(
                                         )
                                         "${activeMusic.singer} · ${activeMusic.languageName.ifBlank { activeMusic.languageCode }} · $clipBadge"
                                     } else {
-                                        "Choose an authorized song from the Music Library"
+                                        "Search online songs & cut up to 2 minutes (02:00)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = NoirTextSecondary,
@@ -1563,113 +1500,15 @@ fun UploadVideoScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             when {
-                                musicPaused -> "Music Library Paused by Owner"
-                                selectedMusic != null -> "Change Song"
-                                else -> "Browse Music Library"
+                                musicPaused -> "Online Music Paused by Owner"
+                                selectedMusic != null -> "Change / Cut Online Song (Max 2:00)"
+                                else -> "Search & Cut Online Song (Max 2:00)"
                             },
                             color = if (musicPaused) NoirTextMuted else CrimsonPrimary,
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = {
-                                pickerLaunchError = null
-                                MediaPickerHelper.safeLaunchPicker(
-                                    action = { audioOpenDocPicker.launch(MediaPickerHelper.AUDIO_MIME_TYPES) },
-                                    fallbackAction = { audioAllFilesPicker.launch("*/*") },
-                                    onError = { localAudioError = it },
-                                )
-                            },
-                            border = BorderStroke(1.dp, NoirBorder),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("upload_pick_local_audio_button"),
-                        ) {
-                            Icon(Icons.Filled.AudioFile, contentDescription = null, tint = NoirTextPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Pick MP3 Audio", color = NoirTextPrimary, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                pickerLaunchError = null
-                                MediaPickerHelper.safeLaunchPicker(
-                                    action = { audioAllFilesPicker.launch("*/*") },
-                                    onError = { localAudioError = it },
-                                )
-                            },
-                            border = BorderStroke(1.dp, NoirBorder),
-                            modifier = Modifier.height(48.dp).testTag("upload_pick_audio_all_files_button"),
-                        ) {
-                            Text("All Files", color = NoirTextSecondary, maxLines = 1)
-                        }
-                    }
-                    pickedLocalAudio?.let { audio ->
-                        val localId = "local_${audio.uri}"
-                        val isPlayingLocal = localAudioPlayback.activeTrackId == localId && localAudioPlayback.isPlaying
-                        Surface(
-                            color = NoirBackground,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, if (localAudioError != null) CrimsonPrimary else WarningAmber),
-                            modifier = Modifier.fillMaxWidth().testTag("upload_local_audio_preview_card"),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Local Audio (${audio.sourceLabel}): ${audio.fileName}", style = MaterialTheme.typography.titleSmall, color = NoirTextPrimary, maxLines = 1)
-                                        Text(
-                                            buildString {
-                                                append(audio.mimeType)
-                                                append(" · ")
-                                                append(MediaPickerHelper.formatFileSizeLabel(audio.sizeBytes))
-                                                if (audio.durationSec > 0L) {
-                                                    append(" · ")
-                                                    append(formatDurationSeconds(audio.durationSec))
-                                                }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NoirTextSecondary,
-                                        )
-                                    }
-                                    if (localAudioError == null) {
-                                        IconButton(
-                                            onClick = {
-                                                localAudioPlayer.togglePlayPause(localId, audio.uri.toString(), audio.durationSec)
-                                            },
-                                        ) {
-                                            Icon(
-                                                if (isPlayingLocal) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                                contentDescription = if (isPlayingLocal) "Pause local audio" else "Play local audio",
-                                                tint = CrimsonPrimary,
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            localAudioPlayer.stop()
-                                            pickedLocalAudio = null
-                                            localAudioError = null
-                                        },
-                                    ) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Clear local audio", tint = NoirTextMuted)
-                                    }
-                                }
-                                if (localAudioError == null) {
-                                    Text(
-                                        "Selected locally for preview only. Cloud audio hosting (/music_audio) is Owner-only in storage.rules, so this MP3 is NOT uploaded to cloud from a standard user account.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = WarningAmber,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    localAudioError?.let { err ->
-                        Text(err, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
-                    }
                     val playbackErr = localAudioPlayback.error
-                    if (localAudioPlayback.activeTrackId?.startsWith("local_") == true && !playbackErr.isNullOrBlank()) {
+                    if (selectedMusic != null && !playbackErr.isNullOrBlank()) {
                         Text(playbackErr, style = MaterialTheme.typography.labelSmall, color = CrimsonPrimary)
                     }
                 }
@@ -1806,6 +1645,18 @@ fun UploadVideoScreen(
                                     color = NoirTextSecondary,
                                 )
                             }
+                            Text(
+                                text = "Uploading in background — you can watch videos on Home freely.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NoirTextSecondary,
+                            )
+                            OutlinedButton(
+                                onClick = { onBackgroundUploadStarted() },
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("upload_watch_home_button"),
+                            ) {
+                                Text("Go to Home", color = CrimsonPrimary)
+                            }
                         }
                     }
                 }
@@ -1936,7 +1787,7 @@ fun UploadVideoScreen(
                                             mediaType = "video",
                                             mimeType = pickedMeta?.mimeType.orEmpty(),
                                             sizeBytes = pickedMeta?.sizeBytes ?: 0L,
-                                            durationSec = 0L,
+                                            durationSec = pickedMeta?.durationSec ?: 0L,
                                             musicId = selectedMusic?.id.orEmpty(),
                                             songTitle = selectedMusic?.title.orEmpty(),
                                             singerName = selectedMusic?.singer.orEmpty(),
@@ -1947,6 +1798,10 @@ fun UploadVideoScreen(
                                             originalAudioVolumePct = originalAudioVolumePct,
                                             fileName = pickedMeta?.fileName.orEmpty(),
                                             context = context.applicationContext,
+                                            onStarted = {
+                                                clearPendingUpload()
+                                                onBackgroundUploadStarted()
+                                            },
                                         )
                                     },
                                     border = BorderStroke(1.dp, CrimsonPrimary),
@@ -1987,7 +1842,7 @@ fun UploadVideoScreen(
                             mediaType = "video",
                             mimeType = pickedMeta?.mimeType.orEmpty(),
                             sizeBytes = pickedMeta?.sizeBytes ?: 0L,
-                            durationSec = 0L,
+                            durationSec = pickedMeta?.durationSec ?: 0L,
                             musicId = selectedMusic?.id.orEmpty(),
                             songTitle = selectedMusic?.title.orEmpty(),
                             singerName = selectedMusic?.singer.orEmpty(),
@@ -1998,6 +1853,10 @@ fun UploadVideoScreen(
                             originalAudioVolumePct = originalAudioVolumePct,
                             fileName = pickedMeta?.fileName.orEmpty(),
                             context = appCtx,
+                            onStarted = {
+                                clearPendingUpload()
+                                onBackgroundUploadStarted()
+                            },
                         )
                     } catch (t: Throwable) {
                         val msg = MediaPickerHelper.formatUploadThrowable(t, "Upload button crash")

@@ -138,6 +138,50 @@ class OnlineMusicSearchCoordinator(
         }
 
         /**
+         * Merges online search results preferring full-length streams (e.g. Audius full songs)
+         * ahead of short (~30s) previews (e.g. iTunes) so users can search and cut up to 2 minutes
+         * (120 seconds) from full online tracks whenever available.
+         */
+        fun mergeOnlineTracks(
+            itunesTracks: List<MusicTrackRecord>,
+            audiusTracks: List<MusicTrackRecord>,
+        ): List<MusicTrackRecord> {
+            val bestBySig = LinkedHashMap<String, MusicTrackRecord>()
+            val seenIds = HashSet<String>()
+
+            fun isBetterCandidate(candidate: MusicTrackRecord, existing: MusicTrackRecord): Boolean {
+                val candIsFull = candidate.id.startsWith("audius_", ignoreCase = true) || candidate.durationSec > 45L
+                val existIsFull = existing.id.startsWith("audius_", ignoreCase = true) || existing.durationSec > 45L
+                return when {
+                    candIsFull && !existIsFull -> true
+                    !candIsFull && existIsFull -> false
+                    candidate.id.startsWith("audius_", ignoreCase = true) &&
+                        !existing.id.startsWith("audius_", ignoreCase = true) -> true
+                    else -> candidate.durationSec > existing.durationSec
+                }
+            }
+
+            (audiusTracks + itunesTracks).forEach { track ->
+                val id = track.id.trim()
+                if (id.isEmpty() || !seenIds.add(id)) return@forEach
+                val sig = "${track.title.trim().lowercase()}|${track.singer.trim().lowercase()}"
+                val key = if (sig != "|") sig else id
+                val existing = bestBySig[key]
+                if (existing == null || isBetterCandidate(track, existing)) {
+                    bestBySig[key] = track
+                }
+            }
+
+            return bestBySig.values.sortedWith(
+                compareByDescending<MusicTrackRecord> {
+                    it.id.startsWith("audius_", ignoreCase = true) || it.durationSec > 45L
+                }.thenByDescending {
+                    it.id.startsWith("audius_", ignoreCase = true)
+                }
+            )
+        }
+
+        /**
          * Merges Owner-added Firestore Music Library tracks (filtered by query/album/singer/language)
          * ahead of online search results so newly added Owner songs are always searchable immediately.
          */
@@ -272,7 +316,7 @@ class OnlineMusicSearchCoordinator(
                 .filterIsInstance<MusicSearchUiState.Success>()
                 .flatMap { it.tracks }
             val audiusTracks = (audiusState as? MusicSearchUiState.Success)?.tracks.orEmpty()
-            val merged = mergeTracks(itunesTracks, audiusTracks)
+            val merged = mergeOnlineTracks(itunesTracks, audiusTracks)
 
             val firstItunesError = itunesStates.filterIsInstance<MusicSearchUiState.Error>().firstOrNull()
             val audiusError = audiusState as? MusicSearchUiState.Error

@@ -21,11 +21,15 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,13 +37,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationRail
@@ -68,7 +79,11 @@ import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -120,6 +135,8 @@ import com.example.ui.theme.NoirSurface
 import com.example.ui.theme.NoirSurfaceElevated
 import com.example.ui.theme.NoirTextPrimary
 import com.example.ui.theme.NoirTextSecondary
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.WarningAmber
 import com.example.ui.viewmodel.AppViewModel
 import com.example.ui.viewmodel.UploadState
 import com.example.ui.viewmodel.canNavigateHomeAfterUpload
@@ -346,8 +363,18 @@ private fun AuthenticatedShell(
         }
     }
 
+    val uploadState by vm.uploadState.collectAsState()
+
+    // Keep auth-swap protection active while any background upload runs, regardless of current screen.
+    LaunchedEffect(uploadState) {
+        onUploadLockChanged(uploadState is UploadState.Uploading)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onUploadLockChanged(false) }
+    }
+
     LaunchedEffect(authLostDuringUpload) {
-        if (authLostDuringUpload && current.route == AppRoute.UPLOAD) {
+        if (authLostDuringUpload) {
             vm.reportAuthLostDuringUpload()
         }
     }
@@ -381,13 +408,19 @@ private fun AuthenticatedShell(
         }
     }
 
+    LaunchedEffect(uploadState, current.route) {
+        val st = uploadState
+        if (st is UploadState.Success && st.storageSynced && !st.copyrightFlagged && current.route != AppRoute.UPLOAD) {
+            delay(4000L)
+            if (vm.uploadState.value == st) {
+                vm.resetUploadState()
+            }
+        }
+    }
+
     fun navigate(route: AppRoute, param: String = "") {
         showDirectorySheet = false
         showMusicLibrary = false
-        if (current.route == AppRoute.UPLOAD && route != AppRoute.UPLOAD && vm.uploadState.value is UploadState.Uploading) {
-            vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
-            return
-        }
         if (route.category == RouteCategory.OWNER && !vm.isVerifiedOwner) {
             vm.showFeedbackMessage("Access denied: Owner authentication required.")
             return
@@ -404,10 +437,6 @@ private fun AuthenticatedShell(
     fun popBack() {
         if (showMusicLibrary) {
             showMusicLibrary = false
-            return
-        }
-        if (current.route == AppRoute.UPLOAD && vm.uploadState.value is UploadState.Uploading) {
-            vm.showFeedbackMessage("Upload in progress — please wait until it finishes.")
             return
         }
         if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
@@ -559,6 +588,7 @@ private fun AuthenticatedShell(
                                 AppRoute.UPLOAD -> UploadVideoScreen(
                                     vm = vm,
                                     onUploadLockChanged = onUploadLockChanged,
+                                    onBackgroundUploadStarted = { navigate(AppRoute.HOME) },
                                     onDone = {
                                         if (canNavigateHomeAfterUpload(vm.uploadState.value, vm.uploadStepLog.value)) {
                                             vm.resetUploadState()
@@ -627,6 +657,18 @@ private fun AuthenticatedShell(
                             onOwnerClick = { navigate(if (vm.isVerifiedOwner) AppRoute.OWNER else AppRoute.OWNER_LOGIN) },
                             showOwnerBadge = vm.isVerifiedOwner,
                             transparentOverlay = true,
+                        )
+                    }
+
+                    if (!isAuthSubRoute && current.route != AppRoute.UPLOAD && uploadState !is UploadState.Idle) {
+                        BackgroundUploadPill(
+                            uploadState = uploadState,
+                            onRetry = { vm.retryLastUpload() },
+                            onDismiss = { vm.resetUploadState() },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .then(if (isFullScreenFeed) Modifier.statusBarsPadding() else Modifier)
+                                .padding(top = if (isFullScreenFeed) 64.dp else 62.dp, end = 12.dp),
                         )
                     }
                 }
@@ -772,3 +814,178 @@ private fun AuthenticatedShell(
         )
     }
 }
+
+@Composable
+private fun BackgroundUploadPill(
+    uploadState: UploadState,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    when (uploadState) {
+        is UploadState.Uploading -> {
+            val pct = uploadState.progress?.coerceIn(0f, 1f)
+            val pctInt = pct?.let { (it * 100f).toInt() }
+            val isCompressing = uploadState.stage.startsWith("Compressing", ignoreCase = true)
+            val label = when {
+                isCompressing && pctInt != null -> "Compressing… $pctInt%"
+                isCompressing -> "Compressing…"
+                pctInt != null -> "Uploading… $pctInt%"
+                else -> "Uploading…"
+            }
+            Surface(
+                color = NoirSurfaceElevated.copy(alpha = 0.94f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.8f)),
+                shadowElevation = 6.dp,
+                modifier = modifier
+                    .widthIn(min = 160.dp, max = 230.dp)
+                    .testTag("background_upload_pill"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = CrimsonPrimary,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = NoirTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (pct != null) {
+                        LinearProgressIndicator(
+                            progress = { pct },
+                            color = CrimsonPrimary,
+                            trackColor = NoirBackground,
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            color = CrimsonPrimary,
+                            trackColor = NoirBackground,
+                            modifier = Modifier.fillMaxWidth().height(3.dp),
+                        )
+                    }
+                }
+            }
+        }
+        is UploadState.Success -> {
+            val isOk = uploadState.storageSynced && !uploadState.copyrightFlagged
+            val accent = if (isOk) SuccessGreen else WarningAmber
+            val label = when {
+                uploadState.copyrightFlagged -> "Under Review"
+                isOk -> "Video uploaded"
+                else -> "Saved locally only"
+            }
+            Surface(
+                color = NoirSurfaceElevated.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, accent),
+                shadowElevation = 6.dp,
+                modifier = modifier
+                    .widthIn(max = 260.dp)
+                    .testTag("background_upload_success_pill"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = if (isOk) Icons.Filled.CheckCircle else Icons.Filled.ErrorOutline,
+                        contentDescription = label,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = NoirTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("background_upload_dismiss_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss upload status",
+                            tint = NoirTextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        is UploadState.Error -> {
+            Surface(
+                color = NoirSurfaceElevated.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, CrimsonPrimary),
+                shadowElevation = 6.dp,
+                modifier = modifier
+                    .widthIn(max = 290.dp)
+                    .testTag("background_upload_error_pill"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = "Upload failed",
+                        tint = CrimsonPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Upload failed",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = NoirTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(
+                        onClick = onRetry,
+                        modifier = Modifier.testTag("background_upload_retry_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = null,
+                            tint = CrimsonPrimary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Retry", color = CrimsonPrimary, style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("background_upload_dismiss_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss failed upload",
+                            tint = NoirTextSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        UploadState.Idle -> Unit
+    }
+}
+

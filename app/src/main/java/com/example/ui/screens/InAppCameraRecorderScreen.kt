@@ -104,9 +104,9 @@ import kotlin.math.abs
 
 /**
  * Full-screen in-app camera video recorder using built-in Android Camera2 + MediaRecorder
- * (zero extra dependencies) supporting up to 3 minutes (180 seconds):
+ * (zero extra dependencies) supporting up to 2 minutes (120 seconds):
  * - Start, Pause, Resume, and Stop controls with MM:SS timer and progress bar.
- * - Automatic stop at 180 seconds (03:00). No 15s/30s/60s/120s restrictions.
+ * - Automatic stop at 120 seconds (02:00).
  * - Synchronized music playback during recording and post-recording Preview.
  * - Post-recording Preview, Retake, and Next actions with independent Music & Original Volume controls.
  */
@@ -422,7 +422,7 @@ fun InAppCameraRecorderScreen(
                         setOrientationHint(computeOrientationHint(useFrontCamera, sensorOrientation))
                         setOnInfoListener { _, what, _ ->
                             if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
-                                // Safety fallback if hardware timer reaches 180s first
+                                // Safety fallback if hardware timer reaches 120s first
                                 Handler(context.mainLooper).post {
                                     if (phase == CameraRecordingPhase.RECORDING || phase == CameraRecordingPhase.PAUSED) {
                                         // Stop via state trigger below
@@ -623,7 +623,7 @@ fun InAppCameraRecorderScreen(
         reopenNonce += 1
     }
 
-    // Accurate MM:SS timer excluding paused intervals, with automatic stop at 180 seconds (3 minutes)
+    // Accurate MM:SS timer excluding paused intervals, with automatic stop at 120 seconds (2 minutes)
     LaunchedEffect(phase) {
         while (phase == CameraRecordingPhase.RECORDING) {
             val elapsedSec = CameraRecordingHelper.computeElapsedSec(
@@ -1103,7 +1103,7 @@ fun InAppCameraRecorderScreen(
                     }
                 }
 
-                // MM:SS Recording Timer + 3-minute progress bar
+                // MM:SS Recording Timer + 2-minute progress bar
                 if (isRecordingOrPaused) {
                     Surface(
                         color = if (phase == CameraRecordingPhase.PAUSED) WarningAmber else CrimsonPrimary,
@@ -1186,7 +1186,7 @@ fun InAppCameraRecorderScreen(
                 }
             }
 
-            // Bottom Controls: Start / Pause / Resume / Stop (max 03:00, auto-stops at 180s)
+            // Bottom Controls: Start / Pause / Resume / Stop (max 02:00, auto-stops at 120s)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1206,9 +1206,9 @@ fun InAppCameraRecorderScreen(
                             CameraRecordingPhase.IDLE -> if (!cameraReady && cameraError == null) {
                                 "Starting camera…"
                             } else {
-                                "Record up to 03:00 (180 seconds)"
+                                "Record up to 02:00 (120 seconds)"
                             }
-                            CameraRecordingPhase.RECORDING -> "Recording · ${CameraRecordingHelper.formatMmSs(recordSeconds)} / 03:00"
+                            CameraRecordingPhase.RECORDING -> "Recording · ${CameraRecordingHelper.formatMmSs(recordSeconds)} / 02:00"
                             CameraRecordingPhase.PAUSED -> "Paused at ${CameraRecordingHelper.formatMmSs(recordSeconds)} · Resume or Stop"
                             CameraRecordingPhase.PREVIEW -> "Preview ready"
                         },

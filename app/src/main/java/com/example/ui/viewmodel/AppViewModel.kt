@@ -133,6 +133,30 @@ fun canNavigateHomeAfterUpload(
         stepLog.failedStep == null &&
         stepLog.step5FirestoreDoc.status == UploadStepStatus.PASS
 
+private data class PendingUploadRequest(
+    val caption: String,
+    val languageCode: String,
+    val category: String,
+    val hashtags: String,
+    val posterKey: String,
+    val downloadAllowed: Boolean,
+    val videoUriHint: String,
+    val mediaType: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val durationSec: Long,
+    val musicId: String,
+    val songTitle: String,
+    val singerName: String,
+    val musicPreviewUrl: String,
+    val musicClipStartSec: Long,
+    val musicClipDurationSec: Long,
+    val musicVolumePct: Int,
+    val originalAudioVolumePct: Int,
+    val fileName: String,
+    val appContext: Context?,
+)
+
 class AppViewModel(
     private val repository: IndiaTikTokRepository,
     private val preferences: PreferencesManager,
@@ -169,6 +193,8 @@ class AppViewModel(
 
     private val _uploadStepLog = MutableStateFlow(UploadStepLog.initialForAuth(currentUserId))
     val uploadStepLog: StateFlow<UploadStepLog> = _uploadStepLog.asStateFlow()
+
+    private var lastUploadRequest: PendingUploadRequest? = null
 
     val lastPersistedUploadLog: StateFlow<LastUploadLogRecord> = UploadCrashLogStore.lastRecord
 
@@ -1353,6 +1379,35 @@ class AppViewModel(
         }
     }
 
+    fun retryLastUpload(): Boolean {
+        val req = lastUploadRequest ?: return false
+        if (_uploadState.value is UploadState.Uploading) return false
+        uploadVideo(
+            caption = req.caption,
+            languageCode = req.languageCode,
+            category = req.category,
+            hashtags = req.hashtags,
+            posterKey = req.posterKey,
+            downloadAllowed = req.downloadAllowed,
+            videoUriHint = req.videoUriHint,
+            mediaType = req.mediaType,
+            mimeType = req.mimeType,
+            sizeBytes = req.sizeBytes,
+            durationSec = req.durationSec,
+            musicId = req.musicId,
+            songTitle = req.songTitle,
+            singerName = req.singerName,
+            musicPreviewUrl = req.musicPreviewUrl,
+            musicClipStartSec = req.musicClipStartSec,
+            musicClipDurationSec = req.musicClipDurationSec,
+            musicVolumePct = req.musicVolumePct,
+            originalAudioVolumePct = req.originalAudioVolumePct,
+            fileName = req.fileName,
+            context = req.appContext,
+        )
+        return true
+    }
+
     fun uploadVideo(
         caption: String,
         languageCode: String,
@@ -1375,6 +1430,7 @@ class AppViewModel(
         originalAudioVolumePct: Int = _selectedMusicForUpload.value?.originalAudioVolumePct ?: 100,
         fileName: String = "",
         context: Context? = null,
+        onStarted: () -> Unit = {},
     ) {
         if (_uploadState.value is UploadState.Uploading) {
             return
@@ -1493,9 +1549,64 @@ class AppViewModel(
             showToast(msg)
             return
         }
-        // v17 bare-minimum upload: do NOT read or reject video duration via native retriever.
+        if (durationSec > 0L) {
+            val durCheck = com.example.data.FirebaseStorageHelper.validateVideoDuration(durationSec)
+            if (durCheck.isFailure) {
+                val code = "VIDEO_TOO_LONG"
+                val msg = durCheck.exceptionOrNull()?.localizedMessage
+                    ?: "Video is longer than 2 minutes (120s). Please trim or cut it before uploading."
+                UploadCrashLogStore.saveStepSync(
+                    context = appContext,
+                    stepNumber = 2,
+                    stepTitle = uploadStepTitle(2),
+                    status = "FAIL",
+                    detail = msg,
+                    errorCode = code,
+                    errorMessage = msg,
+                )
+                _uploadStepLog.value = UploadStepLog.initialForAuth(effectiveUid).withStep(
+                    stepNumber = 2,
+                    status = UploadStepStatus.FAIL,
+                    detail = msg,
+                    errorCode = code,
+                    errorMessage = msg,
+                )
+                _uploadState.value = UploadState.Error(
+                    message = msg,
+                    stepNumber = 2,
+                    errorCode = code,
+                )
+                _videoTelemetry.value = _videoTelemetry.value.copy(lastUploadStatus = "Blocked: $msg", errorMessage = msg)
+                showToast(msg)
+                return
+            }
+        }
         val me = (currentUser.value as? UiState.Success)?.data
         val label = "video"
+        val safeDurationSec = durationSec.coerceIn(0L, com.example.data.FirebaseStorageHelper.MAX_VIDEO_DURATION_SEC)
+        lastUploadRequest = PendingUploadRequest(
+            caption = caption,
+            languageCode = languageCode,
+            category = category,
+            hashtags = hashtags,
+            posterKey = posterKey,
+            downloadAllowed = downloadAllowed,
+            videoUriHint = videoUriHint,
+            mediaType = mediaType,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            durationSec = safeDurationSec,
+            musicId = musicId,
+            songTitle = songTitle,
+            singerName = singerName,
+            musicPreviewUrl = musicPreviewUrl,
+            musicClipStartSec = musicClipStartSec,
+            musicClipDurationSec = musicClipDurationSec,
+            musicVolumePct = musicVolumePct,
+            originalAudioVolumePct = originalAudioVolumePct,
+            fileName = fileName,
+            appContext = appContext,
+        )
         UploadCrashLogStore.saveStepSync(
             context = appContext,
             stepNumber = 2,
@@ -1511,13 +1622,14 @@ class AppViewModel(
         val needsCompress = com.example.ui.util.VideoCompressor.needsCompression(sizeBytes)
         _uploadState.value = UploadState.Uploading(
             progress = 0f,
-            stage = if (needsCompress) "Compressing video… 0%" else "Step 1 OK · Preparing direct $label upload…",
+            stage = if (needsCompress) "Compressing video… 0%" else "Preparing upload…",
             bytesTransferred = 0L,
             totalBytes = sizeBytes.coerceAtLeast(0L),
         )
         _videoTelemetry.value = _videoTelemetry.value.copy(
-            lastUploadStatus = if (needsCompress) "Compressing video…" else "Uploading $label…",
+            lastUploadStatus = if (needsCompress) "Compressing video…" else "Uploading $label in background…",
         )
+        onStarted()
         viewModelScope.launch {
             try {
                 var lastPersistedDecile = -1
@@ -1534,7 +1646,7 @@ class AppViewModel(
                     mediaType = mediaType,
                     mimeType = mimeType,
                     sizeBytes = sizeBytes,
-                    durationSec = 0L,
+                    durationSec = safeDurationSec,
                     musicId = musicId,
                     songTitle = songTitle,
                     singerName = singerName,
@@ -1600,6 +1712,7 @@ class AppViewModel(
                         detail = "Document ID: ${outcome.videoId}",
                     )
                     _selectedMusicForUpload.value = null
+                    lastUploadRequest = null
                     outcome.createdVideo?.let { created ->
                         _recentlyUploadedVideos.value = listOf(created) +
                             _recentlyUploadedVideos.value.filterNot { it.id == created.id }
@@ -1617,8 +1730,8 @@ class AppViewModel(
                     )
                     val statusText = when {
                         outcome.copyrightFlagged -> "Copyright Claim - Under Review · ID: ${outcome.videoId}"
-                        outcome.storageSynced && isAutoApproved -> "Upload successful · LIVE on Home · ID: ${outcome.videoId}"
-                        outcome.storageSynced -> "Upload successful · visible in your Profile & Home · ID: ${outcome.videoId}"
+                        outcome.storageSynced && isAutoApproved -> "Video uploaded · LIVE on Home · ID: ${outcome.videoId}"
+                        outcome.storageSynced -> "Video uploaded · visible in your Profile & Home · ID: ${outcome.videoId}"
                         else -> "Saved metadata only — NOT uploaded to cloud (${outcome.status}) · ID: ${outcome.videoId}"
                     }
                     _videoTelemetry.value = _videoTelemetry.value.copy(
@@ -1628,8 +1741,7 @@ class AppViewModel(
                     showToast(
                         when {
                             outcome.copyrightFlagged -> "Copyright Claim - Under Review. Video is NOT public."
-                            outcome.storageSynced && isAutoApproved -> "Uploaded & live on Home!"
-                            outcome.storageSynced -> "Uploaded! Visible in your Profile & Home."
+                            outcome.storageSynced -> "Video uploaded"
                             else -> "Saved metadata only — NOT uploaded to cloud."
                         }
                     )
