@@ -528,7 +528,7 @@ object MediaPickerHelper {
         context: Context,
         uri: Uri,
         extension: String = "mp4",
-        maxBytes: Long = 500L * 1024L * 1024L,
+        maxBytes: Long = 0L,
         onBytesCopied: (Long) -> Unit = {},
     ): Result<File> {
         val safeExt = extension.lowercase(Locale.US)

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -36,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,8 +83,11 @@ fun InterstitialAdOverlay(
         if (OwnerAdPlaybackHelper.isSafeClickUrl(ad.targetUrl)) ad.targetUrl.trim() else ""
     }
 
+    val currentOnComplete by rememberUpdatedState(onComplete)
+    val currentOnImpression by rememberUpdatedState(onImpression)
+
     val totalDurationSec = remember(config.adDurationSec) {
-        config.adDurationSec.toInt().coerceIn(1, 60)
+        OwnerAdPlaybackHelper.resolveTotalDurationSec(config)
     }
     var elapsedSec by remember(ad.id) { mutableIntStateOf(0) }
     var mediaReady by remember(ad.id) { mutableStateOf(mediaType == "image") }
@@ -91,27 +96,27 @@ fun InterstitialAdOverlay(
     // Safety guard: never display a blank ad screen
     LaunchedEffect(ad.id, mediaUrl) {
         if (mediaUrl.isBlank()) {
-            onComplete()
+            currentOnComplete()
             return@LaunchedEffect
         }
-        onImpression()
+        currentOnImpression()
     }
 
-    // Countdown timer respecting Owner's configured duration
+    // Independent full-duration timer: NEVER auto-skips when the Skip countdown finishes.
+    // Ends automatically ONLY when the entire Owner-configured Ad Duration finishes.
     LaunchedEffect(ad.id, totalDurationSec) {
         if (mediaUrl.isBlank()) return@LaunchedEffect
-        while (elapsedSec < totalDurationSec) {
+        while (!OwnerAdPlaybackHelper.shouldAutoCompleteAd(elapsedSec, totalDurationSec)) {
             delay(1000L)
             elapsedSec += 1
         }
-        onComplete()
+        currentOnComplete()
     }
 
     if (mediaUrl.isBlank()) return
 
     val remainingSec = (totalDurationSec - elapsedSec).coerceAtLeast(0)
-    val canSkip = OwnerSystemPolicies.shouldShowSkipButton(config, elapsedSec)
-    val skipWaitSec = (config.adSkipAfterSec.toInt().coerceAtLeast(1) - elapsedSec).coerceAtLeast(0)
+    val skipState = OwnerAdPlaybackHelper.resolveSkipState(config, elapsedSec)
 
     val keepAdScreenOn = mediaType != "image" && !videoFailed && mediaUrl.isNotBlank()
     com.example.ui.util.KeepScreenOnEffect(enabled = keepAdScreenOn)
@@ -215,27 +220,32 @@ fun InterstitialAdOverlay(
                 )
             }
 
-            if (config.adSkipEnabled) {
-                if (canSkip) {
-                    Surface(
-                        onClick = onSkip,
-                        color = Color.Black.copy(alpha = 0.82f),
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, NoirTextPrimary.copy(alpha = 0.75f)),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("interstitial_ad_skip_button"),
+            if (skipState.visible) {
+                Surface(
+                    onClick = onSkip,
+                    enabled = skipState.enabled,
+                    color = if (skipState.enabled) Color.Black.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.58f),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (skipState.enabled) NoirTextPrimary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.25f),
+                    ),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("interstitial_ad_skip_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = "Skip Ad",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = NoirTextPrimary,
-                            )
+                        Text(
+                            text = skipState.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (skipState.enabled) NoirTextPrimary else NoirTextSecondary,
+                            maxLines = 1,
+                        )
+                        if (skipState.enabled) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
                                 contentDescription = "Skip Ad",
@@ -244,30 +254,50 @@ fun InterstitialAdOverlay(
                             )
                         }
                     }
-                } else {
-                    Surface(
-                        color = Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(20.dp),
-                    ) {
-                        Text(
-                            text = "Skip in ${skipWaitSec}s…",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NoirTextSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
                 }
             }
         }
 
-        // Bottom bar: title + optional Learn More CTA
+        // Main Ad CTA button anchored to the exact horizontal and vertical center of the screen
+        if (safeClickUrl.isNotBlank()) {
+            Button(
+                onClick = {
+                    onClick()
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(safeClickUrl)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .widthIn(min = 180.dp, max = 300.dp)
+                    .height(52.dp)
+                    .testTag("interstitial_ad_cta_button"),
+            ) {
+                Text("Learn More", color = NoirTextPrimary, fontWeight = FontWeight.Bold, maxLines = 1)
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = null,
+                    tint = NoirTextPrimary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        // Bottom bar: ad title only (main Ad button is strictly centered above)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .align(Alignment.BottomCenter),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = ad.title.ifBlank { "Sponsored" },
@@ -276,37 +306,6 @@ fun InterstitialAdOverlay(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (safeClickUrl.isNotBlank()) {
-                Button(
-                    onClick = {
-                        onClick()
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(safeClickUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                            )
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonPrimary),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("interstitial_ad_cta_button"),
-                ) {
-                    Text("Learn More", color = NoirTextPrimary, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                        contentDescription = null,
-                        tint = NoirTextPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            } else {
-                Spacer(modifier = Modifier.height(4.dp))
-            }
         }
     }
 }

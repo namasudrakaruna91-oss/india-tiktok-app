@@ -279,7 +279,7 @@ object VideoCompressor {
             }
 
             val compressedLen = runCatching { outputFile.length() }.getOrDefault(0L)
-            if (!outputFile.exists() || compressedLen <= 0L || compressedLen > CLOUDINARY_MAX_VIDEO_BYTES) {
+            if (!outputFile.exists() || compressedLen <= 0L) {
                 runCatching { outputFile.delete() }
                 return Result.failure(VideoTooBigException(VIDEO_TOO_BIG_MESSAGE))
             }

@@ -213,9 +213,9 @@ object FirebaseStorageHelper {
         val max = when {
             isAvatar -> MAX_AVATAR_BYTES
             isImage -> MAX_IMAGE_BYTES
-            else -> MAX_VIDEO_BYTES
+            else -> 0L // No fixed MB limit for video uploads
         }
-        if (sizeBytes > max) {
+        if (max > 0L && sizeBytes > max) {
             val mb = max / (1024L * 1024L)
             return Result.failure(IllegalArgumentException("File exceeds ${mb} MB limit."))
         }
@@ -371,7 +371,7 @@ object FirebaseStorageHelper {
                     val maxCap = when {
                         effectiveContentType.startsWith("image/") -> MAX_IMAGE_BYTES
                         effectiveContentType.startsWith("audio/") -> MAX_AUDIO_BYTES
-                        else -> MAX_VIDEO_BYTES
+                        else -> 0L // No fixed MB limit for video uploads
                     }
                     val copied = withContext(Dispatchers.IO) {
                         MediaPickerHelper.copyUriToTempFile(

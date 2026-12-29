@@ -117,9 +117,6 @@ object CloudinaryVideoUploader {
                 IllegalStateException("Unable to determine video file size. Please re-select the video from Gallery or Files.")
             )
         }
-        if (VideoCompressor.exceedsCloudinaryLimit(resolvedTotalBytes)) {
-            return@withContext Result.failure(VideoTooBigException())
-        }
         val resolvedName = sanitizeFileName(
             fileName.ifBlank { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }
                 .ifBlank { "kabrazo_video.mp4" }

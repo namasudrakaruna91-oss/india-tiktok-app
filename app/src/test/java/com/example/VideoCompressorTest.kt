@@ -88,7 +88,7 @@ class VideoCompressorTest {
     }
 
     @Test
-    fun uploaderRejectsOver100MbBeforeSendingAnyHttpRequest() = runTest {
+    fun uploaderDoesNotBlockOver100MbWithClientSideVideoTooBigException() = runTest {
         val tmp = File.createTempFile("oversized_test_", ".mp4")
         try {
             val res = CloudinaryVideoUploader.uploadVideoUri(
@@ -99,8 +99,8 @@ class VideoCompressorTest {
                 sizeBytes = 206_156_851L,
             )
             assertTrue(res.isFailure)
-            assertTrue(res.exceptionOrNull() is VideoTooBigException)
-            assertEquals(VideoCompressor.VIDEO_TOO_BIG_MESSAGE, res.exceptionOrNull()?.message)
+            assertFalse(res.exceptionOrNull() is VideoTooBigException)
+            assertTrue(res.exceptionOrNull()?.message?.contains("Unexpected end of video stream") == true)
         } finally {
             tmp.delete()
         }

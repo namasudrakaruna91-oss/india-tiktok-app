@@ -730,12 +730,6 @@ class IndiaTikTokRepository(
                             emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
                             return Result.failure(VideoTooBigException(msg, it))
                         }
-                        if (VideoCompressor.exceedsCloudinaryLimit(compressed.compressedBytes)) {
-                            runCatching { compressed.outputFile.delete() }
-                            val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
-                            emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
-                            return Result.failure(VideoTooBigException(msg))
-                        }
                         tempCompressedFile = compressed.outputFile
                         uploadUriString = Uri.fromFile(compressed.outputFile).toString()
                         uploadMimeType = "video/mp4"
@@ -748,10 +742,6 @@ class IndiaTikTokRepository(
                             "",
                             "",
                         )
-                    } else if (VideoCompressor.exceedsCloudinaryLimit(effectiveSizeBytes)) {
-                        val msg = VideoCompressor.VIDEO_TOO_BIG_MESSAGE
-                        emitStep(2, UploadStepStatus.FAIL, msg, VideoCompressor.VIDEO_TOO_BIG_ERROR_CODE, msg)
-                        return Result.failure(VideoTooBigException(msg))
                     } else {
                         emitStep(
                             2,

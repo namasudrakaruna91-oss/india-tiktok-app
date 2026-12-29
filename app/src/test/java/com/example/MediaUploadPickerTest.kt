@@ -98,10 +98,10 @@ class MediaUploadPickerTest {
     }
 
     @Test
-    fun `file size limits are enforced honestly for photo avatar video and audio`() {
+    fun `file size limits are enforced honestly for photo avatar and audio while videos have no fixed MB limit`() {
         assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("image/jpeg", FirebaseStorageHelper.MAX_IMAGE_BYTES + 1L, fileName = "big.jpg").isFailure)
         assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("image/jpeg", FirebaseStorageHelper.MAX_AVATAR_BYTES + 1L, isAvatar = true, fileName = "big_avatar.jpg").isFailure)
-        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", FirebaseStorageHelper.MAX_VIDEO_BYTES + 1L, fileName = "big.mp4").isFailure)
+        assertTrue(FirebaseStorageHelper.validateUploadSizeAndMime("video/mp4", 2L * 1024L * 1024L * 1024L, fileName = "big.mp4").isSuccess)
         assertTrue(FirebaseStorageHelper.validateMusicAudio("audio/mpeg", FirebaseStorageHelper.MAX_AUDIO_BYTES + 1L, fileName = "big.mp3").isFailure)
     }
 

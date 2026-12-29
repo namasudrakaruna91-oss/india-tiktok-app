@@ -141,4 +141,50 @@ object OwnerAdPlaybackHelper {
         val safeIdx = ((rotationIndex % eligibleAds.size) + eligibleAds.size) % eligibleAds.size
         return eligibleAds[safeIdx]
     }
+
+    data class InterstitialSkipState(
+        val visible: Boolean,
+        val enabled: Boolean,
+        val remainingSkipSec: Int,
+        val label: String,
+    )
+
+    fun resolveTotalDurationSec(config: OwnerControlConfigRecord): Int =
+        config.adDurationSec.toInt().coerceAtLeast(1)
+
+    /**
+     * Computes Skip button visibility, enabled state, and countdown text strictly from
+     * [config.adSkipEnabled] and [config.adSkipAfterSec], independent of [config.adDurationSec].
+     * Never triggers automatic skipping when [enabled] becomes true.
+     */
+    fun resolveSkipState(
+        config: OwnerControlConfigRecord,
+        elapsedSec: Int,
+    ): InterstitialSkipState {
+        if (!config.adSkipEnabled) {
+            return InterstitialSkipState(
+                visible = false,
+                enabled = false,
+                remainingSkipSec = 0,
+                label = "",
+            )
+        }
+        val skipDelaySec = config.adSkipAfterSec.toInt().coerceAtLeast(1)
+        val safeElapsed = elapsedSec.coerceAtLeast(0)
+        val remaining = (skipDelaySec - safeElapsed).coerceAtLeast(0)
+        val enabled = safeElapsed >= skipDelaySec
+        val label = if (enabled) "Skip Ad" else "Skip in ${remaining}s"
+        return InterstitialSkipState(
+            visible = true,
+            enabled = enabled,
+            remainingSkipSec = remaining,
+            label = label,
+        )
+    }
+
+    /**
+     * An ad ends automatically ONLY when its full Owner-configured duration finishes.
+     */
+    fun shouldAutoCompleteAd(elapsedSec: Int, totalDurationSec: Int): Boolean =
+        elapsedSec >= totalDurationSec.coerceAtLeast(1)
 }
