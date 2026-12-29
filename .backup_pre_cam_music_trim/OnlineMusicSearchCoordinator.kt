@@ -1,0 +1,243 @@
+package com.example.data
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+
+data class MusicLanguageChip(
+    val code: String,
+    val label: String,
+    val fallbackQueries: List<String>,
+) {
+    /** Primary query string used for display/selection matching. */
+    val searchQuery: String
+        get() = fallbackQueries.firstOrNull().orEmpty()
+}
+
+/**
+ * Coordinates online-only music search across iTunes Search API (primary, country=IN)
+ * and Audius public REST API (secondary), merging unique tracks with iTunes results first.
+ * Language chips run multiple fallback queries (e.g. Assamese tries "Zubeen Garg", "Bihu",
+ * "Assamese", "Papon Assamese") and deduplicate so chips never show empty when songs exist.
+ * Never crashes on network failures and never falls back to offline/sample songs.
+ */
+class OnlineMusicSearchCoordinator(
+    private val itunesService: ItunesMusicSearchService = ItunesMusicSearchService(),
+    private val audiusService: AudiusMusicSearchService = AudiusMusicSearchService(),
+) {
+    companion object {
+        const val DEFAULT_TRENDING_QUERY = "Bollywood Hindi"
+        const val DEFAULT_TRENDING_LANG_CODE = "hi"
+        const val DEFAULT_TRENDING_LANG_NAME = "Hindi"
+
+        val languageChips: List<MusicLanguageChip> = listOf(
+            MusicLanguageChip(
+                code = "hi",
+                label = "Hindi",
+                fallbackQueries = listOf("Bollywood Hindi", "Arijit Singh", "Hindi hits", "Hindi"),
+            ),
+            MusicLanguageChip(
+                code = "as",
+                label = "Assamese",
+                fallbackQueries = listOf("Zubeen Garg", "Bihu", "Assamese", "Papon Assamese"),
+            ),
+            MusicLanguageChip(
+                code = "bn",
+                label = "Bengali",
+                fallbackQueries = listOf("Bengali", "Bengali hits", "Arijit Singh Bengali", "Rabindra Sangeet"),
+            ),
+            MusicLanguageChip(
+                code = "bho",
+                label = "Bhojpuri",
+                fallbackQueries = listOf("Bhojpuri", "Pawan Singh", "Khesari Lal", "Bhojpuri hits"),
+            ),
+            MusicLanguageChip(
+                code = "pa",
+                label = "Punjabi",
+                fallbackQueries = listOf("Punjabi", "Diljit Dosanjh", "Sidhu Moose Wala", "Punjabi hits"),
+            ),
+            MusicLanguageChip(
+                code = "ta",
+                label = "Tamil",
+                fallbackQueries = listOf("Tamil", "Anirudh Tamil", "A R Rahman Tamil", "Tamil hits"),
+            ),
+            MusicLanguageChip(
+                code = "te",
+                label = "Telugu",
+                fallbackQueries = listOf("Telugu", "Devi Sri Prasad", "Telugu hits", "Tollywood"),
+            ),
+            MusicLanguageChip(
+                code = "mr",
+                label = "Marathi",
+                fallbackQueries = listOf("Marathi", "Ajay Atul", "Marathi hits"),
+            ),
+            MusicLanguageChip(
+                code = "en-IN",
+                label = "English",
+                fallbackQueries = listOf("Indian English", "Pop hits", "English"),
+            ),
+            MusicLanguageChip(
+                code = "gu",
+                label = "Gujarati",
+                fallbackQueries = listOf("Gujarati", "Garba", "Gujarati hits"),
+            ),
+            MusicLanguageChip(
+                code = "ml",
+                label = "Malayalam",
+                fallbackQueries = listOf("Malayalam", "Malayalam hits", "A R Rahman Malayalam"),
+            ),
+            MusicLanguageChip(
+                code = "kn",
+                label = "Kannada",
+                fallbackQueries = listOf("Kannada", "Kannada hits", "Sandalwood"),
+            ),
+        )
+
+        fun findLanguageChip(languageCode: String, fallbackName: String = ""): MusicLanguageChip? {
+            val cleanCode = languageCode.trim()
+            val cleanName = fallbackName.trim()
+            return languageChips.firstOrNull { it.code.equals(cleanCode, ignoreCase = true) }
+                ?: languageChips.firstOrNull { it.label.equals(cleanName, ignoreCase = true) }
+        }
+
+        fun resolveLanguageFallbackQueries(languageCode: String, fallbackName: String = ""): List<String> {
+            val chip = findLanguageChip(languageCode, fallbackName)
+            if (chip != null && chip.fallbackQueries.isNotEmpty()) return chip.fallbackQueries
+            val cleanName = fallbackName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+            return if (cleanName.isNotEmpty()) listOf(cleanName, "$cleanName hits") else emptyList()
+        }
+
+        fun resolveLanguageSearchQuery(languageCode: String, fallbackName: String = ""): String =
+            resolveLanguageFallbackQueries(languageCode, fallbackName).firstOrNull().orEmpty()
+
+        fun mergeTracks(
+            itunesTracks: List<MusicTrackRecord>,
+            audiusTracks: List<MusicTrackRecord>,
+        ): List<MusicTrackRecord> {
+            val merged = ArrayList<MusicTrackRecord>(itunesTracks.size + audiusTracks.size)
+            val seenIds = HashSet<String>()
+            val seenSignatures = HashSet<String>()
+
+            fun addIfUnique(track: MusicTrackRecord) {
+                val id = track.id.trim()
+                if (id.isEmpty() || !seenIds.add(id)) return
+                val sig = "${track.title.trim().lowercase()}|${track.singer.trim().lowercase()}"
+                if (sig != "|" && !seenSignatures.add(sig)) return
+                merged.add(track)
+            }
+
+            itunesTracks.forEach(::addIfUnique)
+            audiusTracks.forEach(::addIfUnique)
+            return merged
+        }
+    }
+
+    suspend fun search(
+        rawQuery: String,
+        languageCode: String = "",
+        languageName: String = "",
+        useLanguageFallbacks: Boolean = false,
+    ): MusicSearchUiState {
+        val cleanQuery = rawQuery.trim()
+        val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+        val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+
+        val matchedChip = findLanguageChip(cleanLangCode, cleanLangName)
+        val shouldUseFallbacks = useLanguageFallbacks ||
+            cleanQuery.isEmpty() ||
+            (matchedChip != null && (
+                cleanQuery.equals(matchedChip.label, ignoreCase = true) ||
+                    cleanQuery.equals(matchedChip.searchQuery, ignoreCase = true)
+                ))
+
+        val itunesQueries = if (shouldUseFallbacks && (cleanLangCode.isNotEmpty() || cleanLangName.isNotEmpty())) {
+            val resolved = resolveLanguageFallbackQueries(cleanLangCode, cleanLangName)
+            if (cleanQuery.isNotEmpty() && resolved.none { it.equals(cleanQuery, ignoreCase = true) }) {
+                listOf(cleanQuery) + resolved
+            } else {
+                resolved
+            }
+        } else if (cleanQuery.isNotEmpty()) {
+            listOf(cleanQuery)
+        } else {
+            emptyList()
+        }.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
+
+        val displayQuery = if (shouldUseFallbacks && cleanLangName.isNotEmpty()) {
+            cleanLangName
+        } else {
+            cleanQuery.ifBlank { cleanLangName.ifBlank { itunesQueries.firstOrNull().orEmpty() } }
+        }
+
+        if (itunesQueries.isEmpty()) return MusicSearchUiState.Idle
+
+        val audiusQuery = if (cleanQuery.isNotEmpty() && !shouldUseFallbacks) {
+            cleanQuery
+        } else {
+            cleanLangName.ifBlank { itunesQueries.first() }
+        }
+
+        return coroutineScope {
+            val itunesDeferreds = itunesQueries.map { q ->
+                async {
+                    try {
+                        itunesService.search(
+                            rawQuery = q,
+                            languageCode = cleanLangCode,
+                            languageName = cleanLangName,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        MusicSearchUiState.Error(
+                            query = q,
+                            message = "iTunes search failed: ${t.localizedMessage ?: "connection error"}.",
+                        )
+                    }
+                }
+            }
+            val audiusDeferred = async {
+                try {
+                    audiusService.search(
+                        rawQuery = audiusQuery,
+                        languageCode = cleanLangCode,
+                        languageName = cleanLangName,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    MusicSearchUiState.Error(
+                        query = audiusQuery,
+                        message = "Audius search failed: ${t.localizedMessage ?: "connection error"}.",
+                    )
+                }
+            }
+
+            val itunesStates = itunesDeferreds.awaitAll()
+            val audiusState = audiusDeferred.await()
+
+            val itunesTracks = itunesStates
+                .filterIsInstance<MusicSearchUiState.Success>()
+                .flatMap { it.tracks }
+            val audiusTracks = (audiusState as? MusicSearchUiState.Success)?.tracks.orEmpty()
+            val merged = mergeTracks(itunesTracks, audiusTracks)
+
+            val firstItunesError = itunesStates.filterIsInstance<MusicSearchUiState.Error>().firstOrNull()
+            val audiusError = audiusState as? MusicSearchUiState.Error
+
+            when {
+                merged.isNotEmpty() -> MusicSearchUiState.Success(query = displayQuery, tracks = merged)
+                firstItunesError != null -> MusicSearchUiState.Error(
+                    query = displayQuery,
+                    message = firstItunesError.message,
+                )
+                audiusError != null -> MusicSearchUiState.Error(
+                    query = displayQuery,
+                    message = audiusError.message,
+                )
+                else -> MusicSearchUiState.Empty(query = displayQuery)
+            }
+        }
+    }
+}

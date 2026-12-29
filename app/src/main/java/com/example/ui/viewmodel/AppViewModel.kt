@@ -616,12 +616,15 @@ class AppViewModel(
         useLanguageFallbacks: Boolean = false,
     ) {
         val clean = rawQuery.trim()
-        val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
-        val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
-        val effectiveDisplay = if (useLanguageFallbacks && cleanLangName.isNotEmpty()) {
-            cleanLangName
-        } else {
-            clean.ifBlank { cleanLangName }
+        val isAllLang = languageCode.trim().equals("All", ignoreCase = true) ||
+            languageName.trim().equals("All Languages", ignoreCase = true)
+        val cleanLangCode = if (isAllLang) "All" else languageCode.trim()
+        val cleanLangName = if (isAllLang) "All Languages" else languageName.trim()
+        val effectiveDisplay = when {
+            clean.isNotEmpty() -> clean
+            useLanguageFallbacks && isAllLang -> "All Languages"
+            useLanguageFallbacks && cleanLangName.isNotEmpty() -> cleanLangName
+            else -> cleanLangName.takeIf { !it.equals("All Languages", ignoreCase = true) }.orEmpty()
         }
         onlineMusicSearchJob?.cancel()
         if (effectiveDisplay.isEmpty()) {
@@ -638,7 +641,7 @@ class AppViewModel(
         onlineMusicSearchJob = viewModelScope.launch {
             try {
                 if (!immediate) {
-                    delay(400L)
+                    delay(350L)
                 }
                 _onlineMusicSearchState.value = MusicSearchUiState.Loading(effectiveDisplay)
                 _onlineMusicSearchState.value = onlineMusicSearch.search(
@@ -1368,6 +1371,8 @@ class AppViewModel(
         musicPreviewUrl: String = _selectedMusicForUpload.value?.audioUrl.orEmpty(),
         musicClipStartSec: Long = _selectedMusicForUpload.value?.clipStartSec ?: 0L,
         musicClipDurationSec: Long = _selectedMusicForUpload.value?.clipDurationSec ?: 0L,
+        musicVolumePct: Int = _selectedMusicForUpload.value?.musicVolumePct ?: 100,
+        originalAudioVolumePct: Int = _selectedMusicForUpload.value?.originalAudioVolumePct ?: 100,
         fileName: String = "",
         context: Context? = null,
     ) {
@@ -1536,6 +1541,8 @@ class AppViewModel(
                     musicPreviewUrl = musicPreviewUrl,
                     musicClipStartSec = musicClipStartSec,
                     musicClipDurationSec = musicClipDurationSec,
+                    musicVolumePct = musicVolumePct,
+                    originalAudioVolumePct = originalAudioVolumePct,
                     onProgress = { progress, stage ->
                         _uploadState.value = UploadState.Uploading(progress = progress, stage = stage)
                     },

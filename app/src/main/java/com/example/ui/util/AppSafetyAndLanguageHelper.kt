@@ -278,6 +278,8 @@ object AppSafetyAndLanguageHelper {
                 append(' ')
                 append(track.singer)
                 append(' ')
+                append(track.album)
+                append(' ')
                 append(track.category)
                 append(' ')
                 append(languageSearchBlob(track.languageCode, track.languageName))

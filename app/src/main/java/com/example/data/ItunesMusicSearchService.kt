@@ -161,6 +161,7 @@ class ItunesMusicSearchService(
                 if (!seenIds.add(trackId)) continue
 
                 val artworkUrl = upgradeArtworkUrl(optCleanString(item, "artworkUrl100"))
+                val albumName = optCleanString(item, "collectionName")
                 val durationMs = if (!item.isNull("trackTimeMillis")) item.optLong("trackTimeMillis", 0L).coerceAtLeast(0L) else 0L
                 val genre = optCleanString(item, "primaryGenreName").ifBlank { "Music" }
                 tracks.add(
@@ -168,6 +169,7 @@ class ItunesMusicSearchService(
                         id = trackId,
                         title = trackName.take(120),
                         singer = artistName.take(100),
+                        album = albumName.take(120),
                         languageCode = cleanLangCode,
                         languageName = displayLang,
                         category = genre.take(40),

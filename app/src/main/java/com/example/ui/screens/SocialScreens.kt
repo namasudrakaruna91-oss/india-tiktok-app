@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
 import android.net.Uri
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -74,6 +76,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -85,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,6 +109,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.example.data.CopyrightClaimRecord
 import com.example.data.FirebaseStorageHelper
@@ -792,6 +798,14 @@ fun UploadVideoScreen(
     var language by rememberSaveable { mutableStateOf(selectedLang) }
     var posterKey by rememberSaveable { mutableStateOf("mumbai") }
     var downloadAllowed by rememberSaveable { mutableStateOf(true) }
+    var previewPlaying by remember { mutableStateOf(true) }
+    var previewMediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var musicVolumePct by remember(selectedMusic?.id) {
+        mutableIntStateOf(com.example.ui.util.CameraRecordingHelper.clampVolumePct(selectedMusic?.musicVolumePct ?: 100))
+    }
+    var originalAudioVolumePct by remember(selectedMusic?.id) {
+        mutableIntStateOf(com.example.ui.util.CameraRecordingHelper.clampVolumePct(selectedMusic?.originalAudioVolumePct ?: 100))
+    }
 
     val mediaLabel = "Video"
     val modeMimeTypes = MediaPickerHelper.VIDEO_MIME_TYPES
@@ -999,6 +1013,36 @@ fun UploadVideoScreen(
 
     val currentUploadState = uploadState
     val isUploading = currentUploadState is UploadState.Uploading
+    val keepUploadPreviewScreenOn = pickedUri != null && pickedValidationError == null && previewPlaying && !isUploading
+    com.example.ui.util.KeepScreenOnEffect(enabled = keepUploadPreviewScreenOn)
+
+    LaunchedEffect(pickedUri, previewPlaying, selectedMusic, musicVolumePct, originalAudioVolumePct, previewMediaPlayer, isUploading) {
+        localAudioPlayer.setVolume(com.example.ui.util.CameraRecordingHelper.volumePctToFloat(musicVolumePct))
+        val origVol = com.example.ui.util.CameraRecordingHelper.volumePctToFloat(originalAudioVolumePct)
+        previewMediaPlayer?.let { mp -> runCatching { mp.setVolume(origVol, origVol) } }
+        val activeMusic = selectedMusic
+        val hasVideo = pickedUri != null && pickedValidationError == null && !isUploading
+        if (hasVideo && previewPlaying && activeMusic != null && activeMusic.audioUrl.isNotBlank()) {
+            val clipDurSec = MusicClipHelper.effectiveClipDurationSec(activeMusic)
+            val st = localAudioPlayer.state.value
+            if (st.activeTrackId != activeMusic.id || (!st.isPlaying && !st.isBuffering && st.error == null)) {
+                localAudioPlayer.play(
+                    trackId = activeMusic.id,
+                    audioUrl = activeMusic.audioUrl,
+                    fallbackDurationSec = activeMusic.durationSec,
+                    loop = true,
+                    clipStartMs = activeMusic.clipStartSec.coerceAtLeast(0L) * 1000L,
+                    clipDurationMs = clipDurSec * 1000L,
+                )
+            }
+        } else if (hasVideo && !previewPlaying && activeMusic != null) {
+            if (localAudioPlayer.state.value.activeTrackId == activeMusic.id) {
+                localAudioPlayer.pause()
+            }
+        } else if (!hasVideo && activeMusic != null && localAudioPlayer.state.value.activeTrackId == activeMusic.id) {
+            localAudioPlayer.stop()
+        }
+    }
 
     fun clearPendingUpload() {
         caption = ""
@@ -1315,6 +1359,137 @@ fun UploadVideoScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )
+                }
+            }
+        }
+        val activePreviewUri = pickedUri
+        if (activePreviewUri != null && pickedValidationError == null) {
+            item(key = "upload_video_preview_card") {
+                Surface(
+                    color = NoirSurfaceElevated,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, if (selectedMusic != null) SuccessGreen else NoirBorder),
+                    modifier = Modifier.fillMaxWidth().testTag("upload_video_preview_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Video Preview",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NoirTextPrimary,
+                            )
+                            OutlinedButton(
+                                onClick = { previewPlaying = !previewPlaying },
+                                border = BorderStroke(1.dp, CrimsonPrimary),
+                                modifier = Modifier.height(48.dp).testTag("upload_preview_play_toggle"),
+                            ) {
+                                Icon(
+                                    if (previewPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (previewPlaying) "Pause video preview" else "Play video preview",
+                                    tint = CrimsonPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (previewPlaying) "Pause" else "Play", color = CrimsonPrimary)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.Black)
+                                .clickable { previewPlaying = !previewPlaying },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize(),
+                                factory = { ctx ->
+                                    VideoView(ctx).apply {
+                                        setVideoURI(activePreviewUri)
+                                        setOnPreparedListener { mp ->
+                                            previewMediaPlayer = mp
+                                            mp.isLooping = true
+                                            val origVol = com.example.ui.util.CameraRecordingHelper.volumePctToFloat(originalAudioVolumePct)
+                                            runCatching { mp.setVolume(origVol, origVol) }
+                                            if (previewPlaying) start()
+                                        }
+                                        setOnCompletionListener { mp ->
+                                            if (previewPlaying) {
+                                                runCatching {
+                                                    mp.seekTo(0)
+                                                    mp.start()
+                                                }
+                                                if (selectedMusic != null) {
+                                                    runCatching {
+                                                        localAudioPlayer.seekTo(localAudioPlayer.state.value.clipStartMs)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                update = { view ->
+                                    view.keepScreenOn = keepUploadPreviewScreenOn
+                                    val tagUri = view.tag as? Uri
+                                    if (tagUri != activePreviewUri) {
+                                        view.tag = activePreviewUri
+                                        view.setVideoURI(activePreviewUri)
+                                    }
+                                    if (previewPlaying && !isUploading && !view.isPlaying) {
+                                        runCatching { view.start() }
+                                    } else if ((!previewPlaying || isUploading) && view.isPlaying) {
+                                        runCatching { view.pause() }
+                                    }
+                                },
+                            )
+                        }
+                        // Independent Original Video Audio Volume
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Original Video Audio Volume", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                                Text("${originalAudioVolumePct}%", style = MaterialTheme.typography.labelSmall, color = NoirTextPrimary)
+                            }
+                            Slider(
+                                value = originalAudioVolumePct.toFloat(),
+                                onValueChange = { originalAudioVolumePct = com.example.ui.util.CameraRecordingHelper.clampVolumePct(it.toInt()) },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CrimsonPrimary,
+                                    activeTrackColor = CrimsonPrimary,
+                                    inactiveTrackColor = NoirBorder,
+                                ),
+                                modifier = Modifier.fillMaxWidth().testTag("upload_original_volume_slider"),
+                            )
+                        }
+                        // Independent Music Volume when a song is selected
+                        if (selectedMusic != null) {
+                            Column {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("Music Volume", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                                    Text("${musicVolumePct}%", style = MaterialTheme.typography.labelSmall, color = SuccessGreen)
+                                }
+                                Slider(
+                                    value = musicVolumePct.toFloat(),
+                                    onValueChange = { musicVolumePct = com.example.ui.util.CameraRecordingHelper.clampVolumePct(it.toInt()) },
+                                    valueRange = 0f..100f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = SuccessGreen,
+                                        activeTrackColor = SuccessGreen,
+                                        inactiveTrackColor = NoirBorder,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().testTag("upload_music_volume_slider"),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1768,6 +1943,8 @@ fun UploadVideoScreen(
                                             musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
                                             musicClipStartSec = selectedMusic?.clipStartSec ?: 0L,
                                             musicClipDurationSec = selectedMusic?.clipDurationSec ?: 0L,
+                                            musicVolumePct = musicVolumePct,
+                                            originalAudioVolumePct = originalAudioVolumePct,
                                             fileName = pickedMeta?.fileName.orEmpty(),
                                             context = context.applicationContext,
                                         )
@@ -1817,6 +1994,8 @@ fun UploadVideoScreen(
                             musicPreviewUrl = selectedMusic?.audioUrl.orEmpty(),
                             musicClipStartSec = selectedMusic?.clipStartSec ?: 0L,
                             musicClipDurationSec = selectedMusic?.clipDurationSec ?: 0L,
+                            musicVolumePct = musicVolumePct,
+                            originalAudioVolumePct = originalAudioVolumePct,
                             fileName = pickedMeta?.fileName.orEmpty(),
                             context = appCtx,
                         )

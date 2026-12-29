@@ -113,6 +113,9 @@ fun InterstitialAdOverlay(
     val canSkip = OwnerSystemPolicies.shouldShowSkipButton(config, elapsedSec)
     val skipWaitSec = (config.adSkipAfterSec.toInt().coerceAtLeast(1) - elapsedSec).coerceAtLeast(0)
 
+    val keepAdScreenOn = mediaType != "image" && !videoFailed && mediaUrl.isNotBlank()
+    com.example.ui.util.KeepScreenOnEffect(enabled = keepAdScreenOn)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -135,6 +138,7 @@ fun InterstitialAdOverlay(
             AndroidView(
                 factory = { ctx ->
                     VideoView(ctx).apply {
+                        keepScreenOn = true
                         setMediaController(null as MediaController?)
                         setVideoURI(Uri.parse(mediaUrl))
                         setOnPreparedListener { mp ->
@@ -152,6 +156,7 @@ fun InterstitialAdOverlay(
                     }
                 },
                 onRelease = { view ->
+                    view.keepScreenOn = false
                     runCatching { view.stopPlayback() }
                 },
                 modifier = Modifier.fillMaxSize(),

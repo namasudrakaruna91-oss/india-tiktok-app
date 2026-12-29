@@ -122,6 +122,8 @@ service cloud.firestore {
         && (!('musicPreviewUrl' in data) || (data.musicPreviewUrl is string && data.musicPreviewUrl.size() <= 1000))
         && (!('musicClipStartSec' in data) || (data.musicClipStartSec is int && data.musicClipStartSec >= 0 && data.musicClipStartSec <= 600))
         && (!('musicClipDurationSec' in data) || (data.musicClipDurationSec is int && data.musicClipDurationSec >= 0 && data.musicClipDurationSec <= 600))
+        && (!('musicVolumePct' in data) || (data.musicVolumePct is int && data.musicVolumePct >= 0 && data.musicVolumePct <= 100))
+        && (!('originalAudioVolumePct' in data) || (data.originalAudioVolumePct is int && data.originalAudioVolumePct >= 0 && data.originalAudioVolumePct <= 100))
         && (!('posterKey' in data) || (data.posterKey is string && data.posterKey.size() <= 64))
         && data.languageCode is string && data.languageCode.size() <= 16
         && data.category is string && data.category.size() <= 40
@@ -614,7 +616,7 @@ service cloud.firestore {
         && (!('durationSec' in incoming()) || (incoming().durationSec >= 0 && incoming().durationSec <= 180))
         && (incoming().status in ['approved', 'draft', 'pending'] || isOwnerAccount())
         && incoming().keys().hasAll(['userId', 'creatorUsername', 'caption', 'languageCode', 'category', 'status', 'createdAt', 'updatedAt'])
-        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'secure_url', 'public_id', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'musicClipStartSec', 'musicClipDurationSec', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
+        && incoming().keys().hasOnly(['userId', 'creatorUsername', 'creatorDisplayName', 'caption', 'videoUrl', 'secure_url', 'public_id', 'thumbnailUrl', 'storagePath', 'storageSynced', 'mediaType', 'musicId', 'songTitle', 'singerName', 'musicPreviewUrl', 'musicClipStartSec', 'musicClipDurationSec', 'musicVolumePct', 'originalAudioVolumePct', 'posterKey', 'languageCode', 'category', 'hashtags', 'status', 'rejectionReason', 'downloadAllowed', 'durationSec', 'viewsCount', 'likesCount', 'commentsCount', 'savesCount', 'sharesCount', 'licenseVerified', 'frameHashes', 'audioHash', 'copyrightStatus', 'copyrightClaimId', 'copyrightOriginalVideoId', 'copyrightOriginalUserId', 'createdAt', 'updatedAt']);
       allow update: if isValidId(videoId) && isSignedIn() && isValidVideo(incoming())
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt

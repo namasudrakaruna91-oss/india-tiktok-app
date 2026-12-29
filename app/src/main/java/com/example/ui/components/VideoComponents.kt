@@ -629,6 +629,9 @@ fun VerticalVideoPlayer(
         }
     }
 
+    val shouldKeepScreenOn = !isPhoto && playableUrl != null && isActive && lifecycleResumed && !paused && videoError == null
+    com.example.ui.util.KeepScreenOnEffect(enabled = shouldKeepScreenOn)
+
     // Single authoritative playback & audio focus controller
     LaunchedEffect(
         activeMediaPlayer,
@@ -645,9 +648,10 @@ fun VerticalVideoPlayer(
     ) {
         val mp = activeMediaPlayer
         val shouldPlay = isActive && lifecycleResumed && !paused && videoError == null
+        textureViewRef?.keepScreenOn = shouldKeepScreenOn
         if (mp != null && isPrepared) {
-            val vol = if (soundEnabled) 1f else 0f
-            runCatching { mp.setVolume(vol, vol) }
+            val origVol = if (soundEnabled) com.example.ui.util.CameraRecordingHelper.volumePctToFloat(video.originalAudioVolumePct) else 0f
+            runCatching { mp.setVolume(origVol, origVol) }
             runCatching { mp.isLooping = !(autoScrollEnabled && canAutoAdvance) }
             if (shouldPlay) {
                 if (!mp.isPlaying) runCatching { mp.start() }
@@ -664,6 +668,8 @@ fun VerticalVideoPlayer(
 
         if (hasAttachedMusic) {
             try {
+                val musicVol = if (soundEnabled) com.example.ui.util.CameraRecordingHelper.volumePctToFloat(video.musicVolumePct) else 0f
+                attachedMusicPlayer.setVolume(musicVol)
                 if (shouldPlay && soundEnabled) {
                     if (!attachedMusicStarted) {
                         attachedMusicStarted = true
@@ -852,7 +858,7 @@ fun VerticalVideoPlayer(
                                         isLoading = false
                                         val shouldLoop = !(currentAutoScrollEnabled && currentCanAutoAdvance)
                                         preparedMp.isLooping = shouldLoop
-                                        val vol = if (currentSoundEnabled) 1f else 0f
+                                        val vol = if (currentSoundEnabled) com.example.ui.util.CameraRecordingHelper.volumePctToFloat(video.originalAudioVolumePct) else 0f
                                         preparedMp.setVolume(vol, vol)
                                         if (currentIsActive && currentLifecycleResumed && !currentPaused) {
                                             if (currentSoundEnabled) requestAudioFocusIfNeeded()
@@ -948,6 +954,7 @@ fun VerticalVideoPlayer(
                     },
                     update = { view ->
                         view.alpha = if (isPrepared || hasFirstFrame) 1f else 0f
+                        view.keepScreenOn = shouldKeepScreenOn
                         applyVideoTransform(view, videoWidth, videoHeight)
                     },
                     modifier = Modifier.fillMaxSize(),

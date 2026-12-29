@@ -165,6 +165,8 @@ class IndiaTikTokRepository(
             musicPreviewUrl = doc.getString("musicPreviewUrl").orEmpty(),
             musicClipStartSec = readLong("musicClipStartSec").coerceIn(0L, 600L),
             musicClipDurationSec = readLong("musicClipDurationSec").coerceIn(0L, 600L),
+            musicVolumePct = if (doc.contains("musicVolumePct")) readLong("musicVolumePct").toInt().coerceIn(0, 100) else 100,
+            originalAudioVolumePct = if (doc.contains("originalAudioVolumePct")) readLong("originalAudioVolumePct").toInt().coerceIn(0, 100) else 100,
             posterKey = doc.getString("posterKey").orEmpty(),
             languageCode = doc.getString("languageCode").orEmpty().ifBlank { "en-IN" },
             category = doc.getString("category").orEmpty().ifBlank { "Entertainment" },
@@ -596,6 +598,8 @@ class IndiaTikTokRepository(
         musicPreviewUrl: String = "",
         musicClipStartSec: Long = 0L,
         musicClipDurationSec: Long = 0L,
+        musicVolumePct: Int = 100,
+        originalAudioVolumePct: Int = 100,
         onProgress: (Float?, String) -> Unit = { _, _ -> },
         fileName: String = "",
         appContext: Context? = null,
@@ -912,6 +916,8 @@ class IndiaTikTokRepository(
             val fullPayload = basePayload + mapOf(
                 "musicClipStartSec" to musicClipStartSec.coerceIn(0L, 600L),
                 "musicClipDurationSec" to musicClipDurationSec.coerceIn(0L, 600L),
+                "musicVolumePct" to musicVolumePct.coerceIn(0, 100),
+                "originalAudioVolumePct" to originalAudioVolumePct.coerceIn(0, 100),
             )
 
             var savedStatus = initialStatus
@@ -996,6 +1002,8 @@ class IndiaTikTokRepository(
                 musicPreviewUrl = cleanPreviewUrl,
                 musicClipStartSec = if (savedWithClipFields) musicClipStartSec.coerceIn(0L, 600L) else 0L,
                 musicClipDurationSec = if (savedWithClipFields) musicClipDurationSec.coerceIn(0L, 600L) else 0L,
+                musicVolumePct = if (savedWithClipFields) musicVolumePct.coerceIn(0, 100) else 100,
+                originalAudioVolumePct = if (savedWithClipFields) originalAudioVolumePct.coerceIn(0, 100) else 100,
                 posterKey = posterKey.take(64),
                 languageCode = languageCode.take(16),
                 category = category.take(40),

@@ -116,6 +116,67 @@ object MusicClipHelper {
     }
 }
 
+data class MusicTrimRange(
+    val startSec: Long,
+    val endSec: Long,
+    val durationSec: Long,
+    val maxDurationSec: Long,
+)
+
+/**
+ * Pure helper for exact START/END dual-handle music trimming on the full track timeline.
+ * Supports arbitrary segments from 1 second up to the track duration (or 180s max video length).
+ */
+object MusicTrimHelper {
+    const val MIN_TRIM_DURATION_SEC: Long = 1L
+    const val MAX_TRIM_DURATION_SEC: Long = 180L
+
+    fun clampTrimRange(
+        trackDurationSec: Long,
+        requestedStartSec: Long,
+        requestedEndSec: Long,
+    ): MusicTrimRange {
+        val safeTrackMax = trackDurationSec.coerceAtLeast(MIN_TRIM_DURATION_SEC)
+        val rawStart = requestedStartSec.coerceIn(0L, (safeTrackMax - MIN_TRIM_DURATION_SEC).coerceAtLeast(0L))
+        val minEnd = (rawStart + MIN_TRIM_DURATION_SEC).coerceAtMost(safeTrackMax)
+        val maxEnd = minOf(safeTrackMax, rawStart + MAX_TRIM_DURATION_SEC)
+        val safeEnd = requestedEndSec.coerceIn(minEnd, maxEnd.coerceAtLeast(minEnd))
+        val finalStart = if (safeEnd - rawStart > MAX_TRIM_DURATION_SEC) {
+            (safeEnd - MAX_TRIM_DURATION_SEC).coerceAtLeast(0L)
+        } else {
+            rawStart
+        }
+        val duration = (safeEnd - finalStart).coerceAtLeast(MIN_TRIM_DURATION_SEC)
+        return MusicTrimRange(
+            startSec = finalStart,
+            endSec = safeEnd,
+            durationSec = duration,
+            maxDurationSec = safeTrackMax,
+        )
+    }
+
+    fun formatTrimRangeLabel(startSec: Long, endSec: Long): String {
+        val safeStart = startSec.coerceAtLeast(0L)
+        val safeEnd = endSec.coerceAtLeast(safeStart)
+        val dur = (safeEnd - safeStart).coerceAtLeast(0L)
+        return "${CameraRecordingHelper.formatMmSs(safeStart)} – ${CameraRecordingHelper.formatMmSs(safeEnd)} (${CameraRecordingHelper.formatMmSs(dur)})"
+    }
+
+    fun computeTrimWindowMs(
+        trackDurationMs: Long,
+        startSec: Long,
+        endSec: Long,
+    ): MusicClipWindow {
+        val safeStartSec = startSec.coerceAtLeast(0L)
+        val safeDurSec = (endSec - safeStartSec).coerceAtLeast(MIN_TRIM_DURATION_SEC)
+        return MusicClipHelper.computeClipWindow(
+            trackDurationMs = trackDurationMs,
+            requestedStartSec = safeStartSec,
+            requestedDurationSec = safeDurSec,
+        )
+    }
+}
+
 data class MusicPlaybackState(
     val activeTrackId: String = "",
     val isPlaying: Boolean = false,
@@ -183,9 +244,27 @@ class MusicPreviewPlayer(
     private var activeClipStartMs: Long = 0L
     private var activeClipEndMs: Long = 0L
     private var activeClipRequestedDurationMs: Long = 0L
+    private var currentVolume: Float = 1f
+    private var useVoiceCommunicationUsage: Boolean = false
 
     private val _state = MutableStateFlow(MusicPlaybackState())
     val state: StateFlow<MusicPlaybackState> = _state.asStateFlow()
+
+    /**
+     * Switches playback between USAGE_VOICE_COMMUNICATION (for hardware AEC reference
+     * subtraction while recording on loudspeaker) and USAGE_MEDIA (normal music playback).
+     */
+    fun setEchoCancellationMode(enabled: Boolean) {
+        useVoiceCommunicationUsage = enabled
+    }
+
+    fun setVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        currentVolume = clamped
+        mediaPlayer?.let { mp ->
+            runCatching { mp.setVolume(clamped, clamped) }
+        }
+    }
 
     fun togglePlayPause(
         trackId: String,
@@ -279,7 +358,13 @@ class MusicPreviewPlayer(
             mp.setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(
+                        if (useVoiceCommunicationUsage) {
+                            AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        } else {
+                            AudioAttributes.USAGE_MEDIA
+                        }
+                    )
                     .build()
             )
             val appCtx = context.applicationContext
@@ -319,6 +404,7 @@ class MusicPreviewPlayer(
                     }
                     val hasCustomClip = activeClipStartMs > 0L || (activeClipEndMs in 1L until (resolvedDuration - 200L))
                     player.isLooping = shouldLoop && !hasCustomClip
+                    runCatching { player.setVolume(currentVolume, currentVolume) }
                     if (activeClipStartMs > 0L) {
                         runCatching { player.seekTo(activeClipStartMs.toInt()) }
                     }
@@ -410,6 +496,7 @@ class MusicPreviewPlayer(
                 val resolvedDuration = runCatching { mp.duration.toLong() }.getOrDefault(0L)
                 val hasCustomClip = activeClipStartMs > 0L || (activeClipEndMs in 1L until (resolvedDuration - 200L))
                 mp.isLooping = shouldLoop && !hasCustomClip
+                runCatching { mp.setVolume(currentVolume, currentVolume) }
                 val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
                 if (activeClipEndMs > activeClipStartMs && (pos < activeClipStartMs || pos >= activeClipEndMs - 150L)) {
                     runCatching { mp.seekTo(activeClipStartMs.toInt()) }

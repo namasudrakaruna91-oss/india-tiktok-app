@@ -137,6 +137,7 @@ class AudiusMusicSearchService(
 
                 val durationSec = if (!item.isNull("duration")) item.optLong("duration", 0L).coerceAtLeast(0L) else 0L
                 val genre = optCleanString(item, "genre").ifBlank { "Music" }
+                val albumName = optCleanString(item, "album").ifBlank { optCleanString(item, "release_name") }
                 val streamUrl = buildStreamUrl(rawId)
                 val displayLang = if (cleanLangName.isNotEmpty()) "$cleanLangName · Audius" else "Audius Online"
 
@@ -145,6 +146,7 @@ class AudiusMusicSearchService(
                         id = trackId,
                         title = title.take(120),
                         singer = artistName.take(100),
+                        album = albumName.take(120),
                         languageCode = cleanLangCode,
                         languageName = displayLang,
                         category = genre.take(40),

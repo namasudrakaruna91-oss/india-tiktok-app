@@ -33,6 +33,11 @@ class OnlineMusicSearchCoordinator(
 
         val languageChips: List<MusicLanguageChip> = listOf(
             MusicLanguageChip(
+                code = "All",
+                label = "All Languages",
+                fallbackQueries = listOf("Bollywood Hindi", "Assamese", "Bengali", "Indian hits"),
+            ),
+            MusicLanguageChip(
                 code = "hi",
                 label = "Hindi",
                 fallbackQueries = listOf("Bollywood Hindi", "Arijit Singh", "Hindi hits", "Hindi"),
@@ -131,6 +136,46 @@ class OnlineMusicSearchCoordinator(
             audiusTracks.forEach(::addIfUnique)
             return merged
         }
+
+        /**
+         * Merges Owner-added Firestore Music Library tracks (filtered by query/album/singer/language)
+         * ahead of online search results so newly added Owner songs are always searchable immediately.
+         */
+        fun mergeOwnerAndOnlineTracks(
+            ownerTracks: List<MusicTrackRecord>,
+            onlineTracks: List<MusicTrackRecord>,
+            query: String,
+            languageCode: String,
+        ): List<MusicTrackRecord> {
+            val cleanQuery = query.trim()
+            val cleanLang = languageCode.trim().ifBlank { "All" }
+            val matchingOwner = ownerTracks.filter { track ->
+                if (!track.active) return@filter false
+                if (com.example.ui.util.AppSafetyAndLanguageHelper.isExplicitSexualText(track.title) ||
+                    com.example.ui.util.AppSafetyAndLanguageHelper.isExplicitSexualText(track.singer)
+                ) return@filter false
+                val matchesLang = com.example.ui.util.AppSafetyAndLanguageHelper.matchesLanguageFilter(
+                    languageCode = track.languageCode,
+                    languageName = track.languageName,
+                    filterCode = cleanLang,
+                )
+                if (!matchesLang) return@filter false
+                if (cleanQuery.isEmpty()) return@filter true
+                val hay = com.example.ui.util.AppSafetyAndLanguageHelper.musicTrackSearchBlob(track)
+                val tokens = com.example.ui.util.AppSafetyAndLanguageHelper.foldText(cleanQuery)
+                    .split(' ')
+                    .filter { it.isNotEmpty() }
+                tokens.isEmpty() || tokens.all {
+                    com.example.ui.util.AppSafetyAndLanguageHelper.haystackMatchesToken(hay, it)
+                }
+            }
+            val filteredOnline = if (cleanLang.equals("All", ignoreCase = true) || cleanLang.isBlank()) {
+                onlineTracks
+            } else {
+                onlineTracks
+            }
+            return mergeTracks(matchingOwner, filteredOnline)
+        }
     }
 
     suspend fun search(
@@ -140,10 +185,14 @@ class OnlineMusicSearchCoordinator(
         useLanguageFallbacks: Boolean = false,
     ): MusicSearchUiState {
         val cleanQuery = rawQuery.trim()
+        val isAllLanguages = languageCode.trim().equals("All", ignoreCase = true) ||
+            languageName.trim().equals("All Languages", ignoreCase = true)
         val cleanLangCode = languageCode.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
-        val cleanLangName = languageName.trim().takeIf { !it.equals("All", ignoreCase = true) }.orEmpty()
+        val cleanLangName = languageName.trim().takeIf {
+            !it.equals("All", ignoreCase = true) && !it.equals("All Languages", ignoreCase = true)
+        }.orEmpty()
 
-        val matchedChip = findLanguageChip(cleanLangCode, cleanLangName)
+        val matchedChip = if (isAllLanguages) findLanguageChip("All") else findLanguageChip(cleanLangCode, cleanLangName)
         val shouldUseFallbacks = useLanguageFallbacks ||
             cleanQuery.isEmpty() ||
             (matchedChip != null && (
@@ -151,7 +200,9 @@ class OnlineMusicSearchCoordinator(
                     cleanQuery.equals(matchedChip.searchQuery, ignoreCase = true)
                 ))
 
-        val itunesQueries = if (shouldUseFallbacks && (cleanLangCode.isNotEmpty() || cleanLangName.isNotEmpty())) {
+        val itunesQueries = if (shouldUseFallbacks && isAllLanguages && cleanQuery.isEmpty()) {
+            findLanguageChip("All")?.fallbackQueries.orEmpty()
+        } else if (shouldUseFallbacks && (cleanLangCode.isNotEmpty() || cleanLangName.isNotEmpty())) {
             val resolved = resolveLanguageFallbackQueries(cleanLangCode, cleanLangName)
             if (cleanQuery.isNotEmpty() && resolved.none { it.equals(cleanQuery, ignoreCase = true) }) {
                 listOf(cleanQuery) + resolved
@@ -164,10 +215,10 @@ class OnlineMusicSearchCoordinator(
             emptyList()
         }.map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase() }
 
-        val displayQuery = if (shouldUseFallbacks && cleanLangName.isNotEmpty()) {
-            cleanLangName
-        } else {
-            cleanQuery.ifBlank { cleanLangName.ifBlank { itunesQueries.firstOrNull().orEmpty() } }
+        val displayQuery = when {
+            shouldUseFallbacks && isAllLanguages && cleanQuery.isEmpty() -> "All Languages"
+            shouldUseFallbacks && cleanLangName.isNotEmpty() -> cleanLangName
+            else -> cleanQuery.ifBlank { cleanLangName.ifBlank { itunesQueries.firstOrNull().orEmpty() } }
         }
 
         if (itunesQueries.isEmpty()) return MusicSearchUiState.Idle

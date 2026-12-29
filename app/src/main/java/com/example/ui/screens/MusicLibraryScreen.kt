@@ -4,8 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,6 +49,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -56,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,16 +73,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import com.example.data.FirebaseStorageHelper
 import com.example.data.MusicSearchUiState
 import com.example.data.MusicTrackRecord
@@ -97,16 +103,21 @@ import com.example.ui.theme.NoirTextSecondary
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.WarningAmber
 import com.example.ui.util.AppSafetyAndLanguageHelper
+import com.example.ui.util.CameraRecordingHelper
 import com.example.ui.util.MusicClipHelper
-import com.example.ui.util.MusicPlaybackState
 import com.example.ui.util.MusicPreviewPlayer
+import com.example.ui.util.MusicTrimHelper
 import com.example.ui.util.formatDurationMs
-import com.example.ui.util.formatDurationSeconds
 import com.example.ui.viewmodel.AppViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Pure filter helper so Music Library search/language/category logic can be unit tested cleanly.
- * Supports all 41 documented languages, Romanized aliases, partial/typo matching, and explicit-content blocking.
+ * Supports title, singer, album, all documented Indian/regional languages, Romanized aliases,
+ * partial/typo matching, and explicit-content blocking.
  */
 fun filterMusicTracks(
     tracks: List<MusicTrackRecord>,
@@ -145,6 +156,7 @@ fun MusicLibraryScreen(
     pickerMode: Boolean = false,
 ) {
     val searchState by vm.onlineMusicSearchState.collectAsState()
+    val ownerLibraryTracks by vm.musicTracks.collectAsState()
     val ownerConfig by vm.ownerControlConfig.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
@@ -156,6 +168,8 @@ fun MusicLibraryScreen(
     }
 
     var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+    var selectedLanguageCode by remember { mutableStateOf("All") }
+    var selectedLanguageLabel by remember { mutableStateOf("All Languages") }
     var pendingClipTrack by remember { mutableStateOf<MusicTrackRecord?>(null) }
 
     BackHandler(enabled = pendingClipTrack != null) {
@@ -167,7 +181,13 @@ fun MusicLibraryScreen(
         if (initialQuery.isNotBlank()) {
             vm.searchOnlineMusic(initialQuery, immediate = true)
         } else {
-            vm.loadDefaultTrendingMusic()
+            vm.searchOnlineMusic(
+                rawQuery = "",
+                immediate = true,
+                languageCode = "All",
+                languageName = "All Languages",
+                useLanguageFallbacks = true,
+            )
         }
     }
 
@@ -177,7 +197,6 @@ fun MusicLibraryScreen(
             .background(NoirBackground),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Header bar with Back arrow + official KABRAZO logo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -205,14 +224,14 @@ fun MusicLibraryScreen(
             }
             IndiaTikTokLogoHeader(
                 title = when {
-                    pendingClipTrack != null -> "Select Song Clip"
-                    pickerMode -> "Search Online Song"
-                    else -> "Online Music Search"
+                    pendingClipTrack != null -> "Trim Music Segment"
+                    pickerMode -> "Search & Select Song"
+                    else -> "Music Library & Search"
                 },
                 subtitle = if (pendingClipTrack != null) {
-                    "Pick 15s, 30s, 60s, or 120s and slide to choose clip"
+                    "Drag START & END markers, preview, and apply"
                 } else {
-                    "iTunes + Audius · Tap any song to select clip"
+                    "Authorized Library + iTunes & Audius previews"
                 },
                 logoSize = IndiaTikTokLogoSize.SMALL,
                 modifier = Modifier.weight(1f),
@@ -261,44 +280,54 @@ fun MusicLibraryScreen(
             } else {
                 OnlineMusicSearchContent(
                     searchState = searchState,
+                    ownerTracks = ownerLibraryTracks,
                     query = query,
+                    selectedLanguageCode = selectedLanguageCode,
+                    selectedLanguageLabel = selectedLanguageLabel,
                     onQueryChange = { next ->
                         query = next
                         player.stop()
-                        vm.searchOnlineMusic(next)
+                        vm.searchOnlineMusic(
+                            rawQuery = next,
+                            languageCode = selectedLanguageCode,
+                            languageName = selectedLanguageLabel,
+                            useLanguageFallbacks = next.isBlank(),
+                        )
                     },
                     onQuickLanguage = { langCode, langName, _ ->
-                        query = langName
+                        selectedLanguageCode = langCode
+                        selectedLanguageLabel = langName
                         player.stop()
                         vm.searchOnlineMusic(
-                            rawQuery = "",
+                            rawQuery = query,
                             immediate = true,
                             languageCode = langCode,
                             languageName = langName,
-                            useLanguageFallbacks = true,
+                            useLanguageFallbacks = query.isBlank(),
                         )
                     },
                     onRetry = {
                         player.stop()
-                        val matchedChip = OnlineMusicSearchCoordinator.findLanguageChip("", query)
-                        if (query.isBlank()) {
-                            vm.loadDefaultTrendingMusic(force = true)
-                        } else if (matchedChip != null) {
-                            vm.searchOnlineMusic(
-                                rawQuery = "",
-                                immediate = true,
-                                languageCode = matchedChip.code,
-                                languageName = matchedChip.label,
-                                useLanguageFallbacks = true,
-                            )
-                        } else {
-                            vm.searchOnlineMusic(query, immediate = true)
-                        }
+                        vm.searchOnlineMusic(
+                            rawQuery = query,
+                            immediate = true,
+                            languageCode = selectedLanguageCode,
+                            languageName = selectedLanguageLabel,
+                            useLanguageFallbacks = query.isBlank(),
+                        )
                     },
                     onClear = {
                         query = ""
+                        selectedLanguageCode = "All"
+                        selectedLanguageLabel = "All Languages"
                         player.stop()
-                        vm.clearOnlineMusicSearch()
+                        vm.searchOnlineMusic(
+                            rawQuery = "",
+                            immediate = true,
+                            languageCode = "All",
+                            languageName = "All Languages",
+                            useLanguageFallbacks = true,
+                        )
                     },
                     player = player,
                     selectedTrackId = selectedForUpload?.id.orEmpty(),
@@ -338,6 +367,7 @@ fun MusicPickerSheet(
     onSelectTrack: (MusicTrackRecord) -> Unit,
 ) {
     val searchState by vm.onlineMusicSearchState.collectAsState()
+    val ownerLibraryTracks by vm.musicTracks.collectAsState()
     val selectedForUpload by vm.selectedMusicForUpload.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -348,6 +378,8 @@ fun MusicPickerSheet(
     }
 
     var query by remember { mutableStateOf("") }
+    var selectedLanguageCode by remember { mutableStateOf("All") }
+    var selectedLanguageLabel by remember { mutableStateOf("All Languages") }
     var pendingClipTrack by remember { mutableStateOf<MusicTrackRecord?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -357,7 +389,13 @@ fun MusicPickerSheet(
     }
 
     LaunchedEffect(Unit) {
-        vm.loadDefaultTrendingMusic()
+        vm.searchOnlineMusic(
+            rawQuery = "",
+            immediate = true,
+            languageCode = "All",
+            languageName = "All Languages",
+            useLanguageFallbacks = true,
+        )
     }
 
     ModalBottomSheet(
@@ -373,7 +411,7 @@ fun MusicPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.88f),
+                .fillMaxHeight(0.90f),
         ) {
             Row(
                 modifier = Modifier
@@ -402,15 +440,15 @@ fun MusicPickerSheet(
                     }
                     Column {
                         Text(
-                            if (pendingClipTrack != null) "Select Song Clip" else "Pick Music Online",
+                            if (pendingClipTrack != null) "Trim Music Segment" else "Pick & Trim Music",
                             style = MaterialTheme.typography.titleMedium,
                             color = NoirTextPrimary,
                         )
                         Text(
                             if (pendingClipTrack != null) {
-                                "Pick 15s, 30s, 60s, or 120s and slide to choose clip"
+                                "Drag START & END markers, preview, and apply"
                             } else {
-                                "iTunes + Audius live previews · Attach clip to your video"
+                                "Library + iTunes & Audius authorized previews"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextSecondary,
@@ -441,44 +479,54 @@ fun MusicPickerSheet(
             } else {
                 OnlineMusicSearchContent(
                     searchState = searchState,
+                    ownerTracks = ownerLibraryTracks,
                     query = query,
+                    selectedLanguageCode = selectedLanguageCode,
+                    selectedLanguageLabel = selectedLanguageLabel,
                     onQueryChange = { next ->
                         query = next
                         player.stop()
-                        vm.searchOnlineMusic(next)
+                        vm.searchOnlineMusic(
+                            rawQuery = next,
+                            languageCode = selectedLanguageCode,
+                            languageName = selectedLanguageLabel,
+                            useLanguageFallbacks = next.isBlank(),
+                        )
                     },
                     onQuickLanguage = { langCode, langName, _ ->
-                        query = langName
+                        selectedLanguageCode = langCode
+                        selectedLanguageLabel = langName
                         player.stop()
                         vm.searchOnlineMusic(
-                            rawQuery = "",
+                            rawQuery = query,
                             immediate = true,
                             languageCode = langCode,
                             languageName = langName,
-                            useLanguageFallbacks = true,
+                            useLanguageFallbacks = query.isBlank(),
                         )
                     },
                     onRetry = {
                         player.stop()
-                        val matchedChip = OnlineMusicSearchCoordinator.findLanguageChip("", query)
-                        if (query.isBlank()) {
-                            vm.loadDefaultTrendingMusic(force = true)
-                        } else if (matchedChip != null) {
-                            vm.searchOnlineMusic(
-                                rawQuery = "",
-                                immediate = true,
-                                languageCode = matchedChip.code,
-                                languageName = matchedChip.label,
-                                useLanguageFallbacks = true,
-                            )
-                        } else {
-                            vm.searchOnlineMusic(query, immediate = true)
-                        }
+                        vm.searchOnlineMusic(
+                            rawQuery = query,
+                            immediate = true,
+                            languageCode = selectedLanguageCode,
+                            languageName = selectedLanguageLabel,
+                            useLanguageFallbacks = query.isBlank(),
+                        )
                     },
                     onClear = {
                         query = ""
+                        selectedLanguageCode = "All"
+                        selectedLanguageLabel = "All Languages"
                         player.stop()
-                        vm.clearOnlineMusicSearch()
+                        vm.searchOnlineMusic(
+                            rawQuery = "",
+                            immediate = true,
+                            languageCode = "All",
+                            languageName = "All Languages",
+                            useLanguageFallbacks = true,
+                        )
                     },
                     player = player,
                     selectedTrackId = selectedForUpload?.id.orEmpty(),
@@ -508,7 +556,10 @@ fun MusicPickerSheet(
 @Composable
 private fun OnlineMusicSearchContent(
     searchState: MusicSearchUiState,
+    ownerTracks: List<MusicTrackRecord>,
     query: String,
+    selectedLanguageCode: String,
+    selectedLanguageLabel: String,
     onQueryChange: (String) -> Unit,
     onQuickLanguage: (String, String, String) -> Unit,
     onRetry: () -> Unit,
@@ -521,18 +572,22 @@ private fun OnlineMusicSearchContent(
     onOpenOwnerMusic: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
-    // Memoize deduplicated song list so list data is never recreated on scroll or playback ticks.
-    val uniqueTracks = remember(searchState) {
-        (searchState as? MusicSearchUiState.Success)
-            ?.tracks
-            ?.distinctBy { it.id }
-            .orEmpty()
+    // Always merge newly added Owner Firestore MusicTracks ahead of online search results.
+    val onlineTracks = remember(searchState) {
+        (searchState as? MusicSearchUiState.Success)?.tracks.orEmpty()
+    }
+    val mergedTracks = remember(ownerTracks, onlineTracks, query, selectedLanguageCode) {
+        OnlineMusicSearchCoordinator.mergeOwnerAndOnlineTracks(
+            ownerTracks = ownerTracks,
+            onlineTracks = onlineTracks,
+            query = query,
+            languageCode = selectedLanguageCode,
+        )
     }
     val listState = rememberLazyListState()
     val chips = remember { OnlineMusicSearchCoordinator.languageChips }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Fixed non-scrolling search bar + language chips so scrolling never re-measures headers
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -542,8 +597,8 @@ private fun OnlineMusicSearchContent(
             NoirInputField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholderText = "Search any song or artist online (e.g. Bollywood, Zubeen Garg, Bengali)",
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search music online", tint = NoirTextSecondary) },
+                placeholderText = "Search song title, singer, album, or language",
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search music", tint = NoirTextSecondary) },
                 trailingIcon = if (query.isNotEmpty()) {
                     {
                         IconButton(
@@ -560,11 +615,11 @@ private fun OnlineMusicSearchContent(
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(chips, key = { it.code }, contentType = { "lang_chip" }) { chip ->
+                    val tagSuffix = chip.label.lowercase().replace(" ", "_")
                     MusicFilterChip(
                         label = chip.label,
-                        selected = query.equals(chip.searchQuery, ignoreCase = true) ||
-                            query.equals(chip.label, ignoreCase = true),
-                        testTag = "music_quick_${chip.label.lowercase()}",
+                        selected = selectedLanguageCode.equals(chip.code, ignoreCase = true),
+                        testTag = "music_quick_$tagSuffix",
                     ) {
                         onQuickLanguage(chip.code, chip.label, chip.searchQuery)
                     }
@@ -583,9 +638,10 @@ private fun OnlineMusicSearchContent(
                 }
             }
 
-            if (searchState is MusicSearchUiState.Success) {
+            if (mergedTracks.isNotEmpty()) {
+                val filterLabel = query.ifBlank { selectedLanguageLabel }
                 Text(
-                    "${uniqueTracks.size} online song${if (uniqueTracks.size == 1) "" else "s"} for \"${searchState.query}\"",
+                    "${mergedTracks.size} song${if (mergedTracks.size == 1) "" else "s"} matching \"$filterLabel\"",
                     style = MaterialTheme.typography.labelLarge,
                     color = NoirTextSecondary,
                     maxLines = 1,
@@ -594,37 +650,8 @@ private fun OnlineMusicSearchContent(
             }
         }
 
-        // Clipped, stable LazyColumn holding strictly uniform fixed-height song rows during Success
-        when (searchState) {
-            is MusicSearchUiState.Idle -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
-                    Surface(
-                        color = NoirSurfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, NoirBorder),
-                        modifier = Modifier.fillMaxWidth().testTag("music_idle_prompt_card"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(34.dp))
-                            Text("Search Music Online", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
-                            Text(
-                                "Type any song title, singer, or tap a language chip to search online via iTunes and Audius. No offline song list is used.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = NoirTextSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            is MusicSearchUiState.Loading -> {
+        when {
+            searchState is MusicSearchUiState.Loading && mergedTracks.isEmpty() -> {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.TopCenter,
@@ -646,7 +673,7 @@ private fun OnlineMusicSearchContent(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Text(
-                                "Searching iTunes & Audius online for \"${searchState.query}\"…",
+                                "Searching authorized Music Library, iTunes & Audius for \"${searchState.query}\"…",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextSecondary,
                             )
@@ -655,7 +682,44 @@ private fun OnlineMusicSearchContent(
                 }
             }
 
-            is MusicSearchUiState.Error -> {
+            mergedTracks.isNotEmpty() -> {
+                if (searchState is MusicSearchUiState.Loading) {
+                    LinearProgressIndicator(
+                        color = CrimsonPrimary,
+                        trackColor = NoirBackground,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    )
+                }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .testTag("music_results_list"),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(
+                        items = mergedTracks,
+                        key = { it.id },
+                        contentType = { "music_track_row" },
+                    ) { track ->
+                        val toggleLambda = remember(track.id, onTogglePlay) { { onTogglePlay(track) } }
+                        val useLambda = remember(track.id, onUseTrack) { { onUseTrack(track) } }
+                        MusicTrackCard(
+                            track = track,
+                            player = player,
+                            isSelected = track.id == selectedTrackId,
+                            onTogglePlay = toggleLambda,
+                            onUseTrack = useLambda,
+                        )
+                    }
+                }
+                ActiveTrackPreviewBar(player = player, tracks = mergedTracks)
+            }
+
+            searchState is MusicSearchUiState.Error -> {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.TopCenter,
@@ -671,7 +735,7 @@ private fun OnlineMusicSearchContent(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
-                                "Online Music Search Error",
+                                "Music Search Error",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = CrimsonPrimary,
                             )
@@ -692,7 +756,7 @@ private fun OnlineMusicSearchContent(
                 }
             }
 
-            is MusicSearchUiState.Empty -> {
+            searchState is MusicSearchUiState.Empty -> {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
                     contentAlignment = Alignment.TopCenter,
@@ -711,17 +775,17 @@ private fun OnlineMusicSearchContent(
                             IndiaTikTokLogo(size = IndiaTikTokLogoSize.SMALL, showBorder = true)
                             Icon(
                                 imageVector = Icons.Filled.LibraryMusic,
-                                contentDescription = "No results",
+                                contentDescription = "No matching songs",
                                 tint = CrimsonPrimary,
                                 modifier = Modifier.size(38.dp),
                             )
                             Text(
-                                text = "No results",
+                                text = "No matching songs found",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = NoirTextPrimary,
                             )
                             Text(
-                                text = "No matching songs were returned by iTunes or Audius for \"${searchState.query}\". Try another song name, artist, or language.",
+                                text = "No authorized songs matched \"${searchState.query}\" in the Music Library, iTunes, or Audius. Try another title, singer, album, or tap All Languages.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NoirTextSecondary,
                             )
@@ -730,42 +794,39 @@ private fun OnlineMusicSearchContent(
                                 border = BorderStroke(1.dp, CrimsonPrimary),
                                 modifier = Modifier.height(48.dp),
                             ) {
-                                Text("Clear Search", color = CrimsonPrimary)
+                                Text("Reset Search & Language", color = CrimsonPrimary)
                             }
                         }
                     }
                 }
             }
 
-            is MusicSearchUiState.Success -> {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clipToBounds()
-                        .testTag("music_results_list"),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            else -> {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(16.dp),
+                    contentAlignment = Alignment.TopCenter,
                 ) {
-                    items(
-                        items = uniqueTracks,
-                        key = { it.id },
-                        contentType = { "music_track_row" },
-                    ) { track ->
-                        val toggleLambda = remember(track.id, onTogglePlay) { { onTogglePlay(track) } }
-                        val useLambda = remember(track.id, onUseTrack) { { onUseTrack(track) } }
-                        MusicTrackCard(
-                            track = track,
-                            player = player,
-                            isSelected = track.id == selectedTrackId,
-                            onTogglePlay = toggleLambda,
-                            onUseTrack = useLambda,
-                        )
+                    Surface(
+                        color = NoirSurfaceElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, NoirBorder),
+                        modifier = Modifier.fillMaxWidth().testTag("music_idle_prompt_card"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.MusicNote, contentDescription = null, tint = CrimsonPrimary, modifier = Modifier.size(34.dp))
+                            Text("Search Authorized Music", style = MaterialTheme.typography.titleMedium, color = NoirTextPrimary)
+                            Text(
+                                "Search by song title, singer, album, or language (Assamese, Hindi, Bengali, English, and more). Shows songs available in the Music Library plus authorized iTunes and Audius previews.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NoirTextSecondary,
+                            )
+                        }
                     }
                 }
-                // Non-scrolling bottom seek bar so active playback never resizes or shakes list rows
-                ActiveTrackPreviewBar(player = player, tracks = uniqueTracks)
             }
         }
     }
@@ -799,7 +860,7 @@ private fun MusicFilterChip(
     }
 }
 
-private val MUSIC_ROW_HEIGHT = 142.dp
+private val MUSIC_ROW_HEIGHT = 152.dp
 
 private data class RowPlayUiState(
     val isPlaying: Boolean = false,
@@ -815,8 +876,11 @@ fun MusicTrackCard(
     onUseTrack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val clipLabel = remember(track.id, track.clipDurationSec) {
-        MusicClipHelper.formatSongRowClipLabel(track)
+    val durationLabel = remember(track.id, track.durationSec) {
+        if (track.durationSec > 0L) CameraRecordingHelper.formatMmSs(track.durationSec) else "00:30"
+    }
+    val artistAndAlbum = remember(track.singer, track.album) {
+        if (track.album.isNotBlank()) "${track.singer} · ${track.album}" else track.singer
     }
     val metaLabel = remember(track.languageName, track.languageCode, track.category) {
         "${track.languageName.ifBlank { track.languageCode }} · ${track.category}"
@@ -837,7 +901,6 @@ fun MusicTrackCard(
         }
     }
 
-    // Isolate play/pause border highlight to THIS row only (never reacts to 150ms positionMs ticks)
     val isThisRowPlaying by remember(player, track.id) {
         player.state
             .map { it.activeTrackId == track.id && it.isPlaying }
@@ -864,9 +927,8 @@ fun MusicTrackCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth().height(58.dp),
+                modifier = Modifier.fillMaxWidth().height(64.dp),
             ) {
-                // Cover art thumbnail (fixed 58dp, no crossfade flicker)
                 Surface(
                     color = CrimsonSoft,
                     shape = RoundedCornerShape(10.dp),
@@ -886,7 +948,6 @@ fun MusicTrackCard(
                     }
                 }
 
-                // Song info with strict single-line bounds to avoid double/overlapping text
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = track.title,
@@ -896,7 +957,7 @@ fun MusicTrackCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = track.singer,
+                        text = artistAndAlbum,
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextSecondary,
                         maxLines = 1,
@@ -916,7 +977,7 @@ fun MusicTrackCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         Text(
-                            text = "· $clipLabel",
+                            text = "· $durationLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = NoirTextMuted,
                             maxLines = 1,
@@ -924,7 +985,6 @@ fun MusicTrackCard(
                     }
                 }
 
-                // Isolated per-row play button (only this button recomposes on play/pause/buffer)
                 TrackPlayButton(
                     trackId = track.id,
                     player = player,
@@ -938,7 +998,7 @@ fun MusicTrackCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (track.licenseNote.isNotBlank()) track.licenseNote else "Licensed / Authorized",
+                    text = if (track.licenseNote.isNotBlank()) track.licenseNote else "Authorized Library Track",
                     style = MaterialTheme.typography.labelSmall,
                     color = SuccessGreen,
                     maxLines = 1,
@@ -957,7 +1017,7 @@ fun MusicTrackCard(
                         Spacer(Modifier.width(4.dp))
                         Text("Selected", color = NoirBackground, maxLines = 1)
                     } else {
-                        Text("Use Song", maxLines = 1)
+                        Text("Trim & Use", maxLines = 1)
                     }
                 }
             }
@@ -1081,6 +1141,15 @@ private fun ActiveTrackPreviewBar(
     }
 }
 
+/**
+ * Full dual-handle music trimmer with:
+ * - Complete song timeline waveform and two draggable START and END markers
+ * - Accessible RangeSlider fallback for exact start/end selection
+ * - MM:SS start, end, and selected duration readouts
+ * - Play / Pause / Preview (plays ONLY the selected segment)
+ * - Independent Music Volume preview slider
+ * - Apply Music button
+ */
 @Composable
 private fun SongClipSelectorContent(
     track: MusicTrackRecord,
@@ -1090,32 +1159,70 @@ private fun SongClipSelectorContent(
     modifier: Modifier = Modifier,
 ) {
     val playback by player.state.collectAsState()
-    val initialDuration = track.clipDurationSec
-        .takeIf { it in MusicClipHelper.CLIP_DURATION_OPTIONS_SEC }
-        ?: MusicClipHelper.DEFAULT_CLIP_DURATION_SEC
-    var selectedDurationSec by remember(track.id) { mutableLongStateOf(initialDuration) }
-    var startSec by remember(track.id) { mutableLongStateOf(track.clipStartSec.coerceAtLeast(0L)) }
+    val isItunesPreview = track.id.startsWith("itunes_", ignoreCase = true)
 
-    val knownSongDurationSec = maxOf(
-        track.durationSec,
-        if (playback.activeTrackId == track.id) playback.durationMs / 1000L else 0L,
-        selectedDurationSec,
+    val detectedDurationSec = if (playback.activeTrackId == track.id && playback.durationMs >= 1000L) {
+        playback.durationMs / 1000L
+    } else {
+        0L
+    }
+    val timelineDurationSec = maxOf(
+        detectedDurationSec,
+        track.durationSec.takeIf { it > 0L } ?: if (isItunesPreview) 30L else 60L,
+        MusicTrimHelper.MIN_TRIM_DURATION_SEC + 1L,
     )
-    val maxStartSec = (knownSongDurationSec - selectedDurationSec).coerceAtLeast(0L)
-    val safeStartSec = startSec.coerceIn(0L, maxStartSec)
-    val endSec = safeStartSec + selectedDurationSec
+
+    val initialRange = remember(track.id) {
+        val reqStart = track.clipStartSec.coerceAtLeast(0L)
+        val reqDur = if (track.clipDurationSec > 0L) track.clipDurationSec else minOf(30L, timelineDurationSec)
+        MusicTrimHelper.clampTrimRange(
+            trackDurationSec = timelineDurationSec,
+            requestedStartSec = reqStart,
+            requestedEndSec = reqStart + reqDur,
+        )
+    }
+
+    var startSec by remember(track.id) { mutableLongStateOf(initialRange.startSec) }
+    var endSec by remember(track.id) { mutableLongStateOf(initialRange.endSec) }
+    var musicVolumePct by remember(track.id) {
+        mutableIntStateOf(CameraRecordingHelper.clampVolumePct(track.musicVolumePct))
+    }
+
+    val clamped = MusicTrimHelper.clampTrimRange(
+        trackDurationSec = timelineDurationSec,
+        requestedStartSec = startSec,
+        requestedEndSec = endSec,
+    )
+    val safeStartSec = clamped.startSec
+    val safeEndSec = clamped.endSec
+    val selectedDurationSec = clamped.durationSec
 
     val isActive = playback.activeTrackId == track.id
     val isPlaying = isActive && playback.isPlaying
     val isBuffering = isActive && playback.isBuffering
-    val isItunesPreview = track.id.startsWith("itunes_", ignoreCase = true)
+
+    fun replaySelectedSegment() {
+        player.setVolume(CameraRecordingHelper.volumePctToFloat(musicVolumePct))
+        player.play(
+            trackId = track.id,
+            audioUrl = track.audioUrl,
+            fallbackDurationSec = timelineDurationSec,
+            loop = true,
+            clipStartMs = safeStartSec * 1000L,
+            clipDurationMs = selectedDurationSec * 1000L,
+        )
+    }
+
+    LaunchedEffect(musicVolumePct) {
+        player.setVolume(CameraRecordingHelper.volumePctToFloat(musicVolumePct))
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         // Track header card
         Surface(
@@ -1158,71 +1265,32 @@ private fun SongClipSelectorContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = track.singer,
+                        text = if (track.album.isNotBlank()) "${track.singer} · ${track.album}" else track.singer,
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = MusicClipHelper.formatClipTiming(safeStartSec, selectedDurationSec),
+                        text = "Selected: ${MusicTrimHelper.formatTrimRangeLabel(safeStartSec, safeEndSec)}",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = CrimsonPrimary,
+                        color = SuccessGreen,
+                        modifier = Modifier.testTag("clip_window_readout"),
                     )
                 }
             }
         }
 
-        // Clip duration chips: 15s, 30s, 60s
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Clip Duration",
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = NoirTextPrimary,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                MusicClipHelper.CLIP_DURATION_OPTIONS_SEC.forEach { optionSec ->
-                    val selected = selectedDurationSec == optionSec
-                    Surface(
-                        onClick = {
-                            player.stop()
-                            selectedDurationSec = optionSec
-                            val nextMax = (knownSongDurationSec - optionSec).coerceAtLeast(0L)
-                            if (startSec > nextMax) startSec = nextMax
-                        },
-                        color = if (selected) CrimsonPrimary else NoirSurfaceElevated,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, if (selected) CrimsonPrimary else NoirBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("clip_duration_$optionSec"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "${optionSec}s",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (selected) NoirTextPrimary else NoirTextSecondary,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Waveform & start-time slider
+        // Complete song timeline with TWO draggable START and END markers
         val waveformBars = remember(track.id) {
             val seed = track.id.hashCode()
-            List(36) { idx ->
+            List(48) { idx ->
                 val raw = kotlin.math.abs((seed * 31 + idx * 17) % 100)
-                0.22f + (raw / 100f) * 0.78f
+                0.20f + (raw / 100f) * 0.80f
             }
         }
-        val windowStartFrac = (safeStartSec.toFloat() / maxOf(knownSongDurationSec, 1L).toFloat()).coerceIn(0f, 1f)
-        val windowEndFrac = (endSec.toFloat() / maxOf(knownSongDurationSec, 1L).toFloat()).coerceIn(windowStartFrac, 1f)
+        val windowStartFrac = (safeStartSec.toFloat() / timelineDurationSec.toFloat()).coerceIn(0f, 1f)
+        val windowEndFrac = (safeEndSec.toFloat() / timelineDurationSec.toFloat()).coerceIn(windowStartFrac, 1f)
         val playheadFrac = if (isActive && playback.durationMs > 0L) {
             (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
@@ -1237,96 +1305,237 @@ private fun SongClipSelectorContent(
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Slide to choose clip start",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = NoirTextPrimary,
-                )
-                Text(
-                    text = MusicClipHelper.formatClipTiming(safeStartSec, selectedDurationSec),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = SuccessGreen,
-                    modifier = Modifier.testTag("clip_window_readout"),
-                )
-                Canvas(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Drag START & END markers",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = NoirTextPrimary,
+                    )
+                    Text(
+                        text = "Length: ${CameraRecordingHelper.formatMmSs(selectedDurationSec)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = CrimsonPrimary,
+                        modifier = Modifier.testTag("trim_selected_duration"),
+                    )
+                }
+
+                // Dual-marker draggable timeline bar
+                val density = LocalDensity.current
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(58.dp)
-                        .testTag("clip_waveform_view"),
+                        .height(86.dp)
+                        .testTag("trim_timeline_container"),
                 ) {
-                    val count = waveformBars.size
-                    val slotW = size.width / count.toFloat()
-                    val barW = (slotW * 0.58f).coerceAtLeast(3f)
-                    val radius = CornerRadius(barW / 2f, barW / 2f)
-                    waveformBars.forEachIndexed { idx, amp ->
-                        val frac = (idx + 0.5f) / count.toFloat()
-                        val insideClip = frac in windowStartFrac..windowEndFrac
-                        val barH = (size.height * amp).coerceAtLeast(8f)
-                        val x = idx * slotW + (slotW - barW) / 2f
-                        val y = (size.height - barH) / 2f
-                        drawRoundRect(
-                            color = if (insideClip) CrimsonPrimary else NoirBorder,
-                            topLeft = Offset(x, y),
-                            size = Size(barW, barH),
-                            cornerRadius = radius,
-                        )
-                    }
-                    if (playheadFrac >= 0f) {
-                        val px = playheadFrac * size.width
-                        drawLine(
-                            color = SuccessGreen,
-                            start = Offset(px, 0f),
-                            end = Offset(px, size.height),
-                            strokeWidth = 3f,
-                        )
-                    }
-                }
-                Slider(
-                    value = safeStartSec.toFloat(),
-                    onValueChange = { raw ->
-                        startSec = raw.toLong().coerceIn(0L, maxStartSec)
-                    },
-                    onValueChangeFinished = {
-                        if (isPlaying) {
-                            player.play(
-                                trackId = track.id,
-                                audioUrl = track.audioUrl,
-                                fallbackDurationSec = track.durationSec,
-                                loop = true,
-                                clipStartMs = startSec.coerceIn(0L, maxStartSec) * 1000L,
-                                clipDurationMs = selectedDurationSec * 1000L,
+                    val trackWidthPx = with(density) { (maxWidth - 48.dp).toPx().coerceAtLeast(1f) }
+                    val startOffsetPx = (windowStartFrac * trackWidthPx).roundToInt()
+                    val endOffsetPx = (windowEndFrac * trackWidthPx).roundToInt()
+
+                    // Waveform Canvas
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 14.dp)
+                            .height(58.dp)
+                            .testTag("clip_waveform_view"),
+                    ) {
+                        val count = waveformBars.size
+                        val slotW = size.width / count.toFloat()
+                        val barW = (slotW * 0.56f).coerceAtLeast(3f)
+                        val radius = CornerRadius(barW / 2f, barW / 2f)
+                        waveformBars.forEachIndexed { idx, amp ->
+                            val frac = (idx + 0.5f) / count.toFloat()
+                            val insideClip = frac in windowStartFrac..windowEndFrac
+                            val barH = (size.height * amp).coerceAtLeast(8f)
+                            val x = idx * slotW + (slotW - barW) / 2f
+                            val y = (size.height - barH) / 2f
+                            drawRoundRect(
+                                color = if (insideClip) CrimsonPrimary else NoirBorder,
+                                topLeft = Offset(x, y),
+                                size = Size(barW, barH),
+                                cornerRadius = radius,
                             )
                         }
+                        if (playheadFrac >= 0f) {
+                            val px = playheadFrac * size.width
+                            drawLine(
+                                color = SuccessGreen,
+                                start = Offset(px, 0f),
+                                end = Offset(px, size.height),
+                                strokeWidth = 4f,
+                            )
+                        }
+                    }
+
+                    // Draggable START handle (48dp touch target)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .offset { IntOffset(startOffsetPx, 0) }
+                            .size(width = 48.dp, height = 86.dp)
+                            .pointerInput(timelineDurationSec, trackWidthPx, safeEndSec) {
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val deltaSec = (dragAmount / trackWidthPx) * timelineDurationSec
+                                        val candidateStart = (safeStartSec + deltaSec).roundToLong()
+                                        val next = MusicTrimHelper.clampTrimRange(
+                                            trackDurationSec = timelineDurationSec,
+                                            requestedStartSec = candidateStart,
+                                            requestedEndSec = safeEndSec,
+                                        )
+                                        startSec = next.startSec
+                                        endSec = next.endSec
+                                    },
+                                    onDragEnd = {
+                                        if (isPlaying) replaySelectedSegment()
+                                    },
+                                )
+                            }
+                            .testTag("trim_start_handle"),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Surface(color = SuccessGreen, shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    text = "S",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirBackground,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(54.dp)
+                                    .background(SuccessGreen, RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+
+                    // Draggable END handle (48dp touch target)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .offset { IntOffset(endOffsetPx, 0) }
+                            .size(width = 48.dp, height = 86.dp)
+                            .pointerInput(timelineDurationSec, trackWidthPx, safeStartSec) {
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val deltaSec = (dragAmount / trackWidthPx) * timelineDurationSec
+                                        val candidateEnd = (safeEndSec + deltaSec).roundToLong()
+                                        val next = MusicTrimHelper.clampTrimRange(
+                                            trackDurationSec = timelineDurationSec,
+                                            requestedStartSec = safeStartSec,
+                                            requestedEndSec = candidateEnd,
+                                        )
+                                        startSec = next.startSec
+                                        endSec = next.endSec
+                                    },
+                                    onDragEnd = {
+                                        if (isPlaying) replaySelectedSegment()
+                                    },
+                                )
+                            }
+                            .testTag("trim_end_handle"),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Surface(color = WarningAmber, shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    text = "E",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NoirBackground,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(54.dp)
+                                    .background(WarningAmber, RoundedCornerShape(2.dp)),
+                            )
+                        }
+                    }
+                }
+
+                // Exact dual-thumb RangeSlider synchronized with the draggable markers
+                RangeSlider(
+                    value = safeStartSec.toFloat()..safeEndSec.toFloat(),
+                    onValueChange = { range ->
+                        val next = MusicTrimHelper.clampTrimRange(
+                            trackDurationSec = timelineDurationSec,
+                            requestedStartSec = range.start.roundToLong(),
+                            requestedEndSec = range.endInclusive.roundToLong(),
+                        )
+                        startSec = next.startSec
+                        endSec = next.endSec
                     },
-                    valueRange = 0f..maxOf(maxStartSec, 1L).toFloat(),
-                    enabled = maxStartSec > 0L,
+                    onValueChangeFinished = {
+                        if (isPlaying) replaySelectedSegment()
+                    },
+                    valueRange = 0f..timelineDurationSec.toFloat(),
                     colors = SliderDefaults.colors(
                         thumbColor = CrimsonPrimary,
                         activeTrackColor = CrimsonPrimary,
                         inactiveTrackColor = NoirBorder,
                     ),
-                    modifier = Modifier.fillMaxWidth().testTag("clip_start_slider"),
+                    modifier = Modifier.fillMaxWidth().testTag("trim_range_slider"),
                 )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        formatDurationSeconds(0L),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NoirTextMuted,
+                        text = "START: ${CameraRecordingHelper.formatMmSs(safeStartSec)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SuccessGreen,
+                        modifier = Modifier.testTag("trim_start_label"),
                     )
                     Text(
-                        "Max start: ${formatDurationSeconds(maxStartSec)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NoirTextMuted,
+                        text = "END: ${CameraRecordingHelper.formatMmSs(safeEndSec)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = WarningAmber,
+                        modifier = Modifier.testTag("trim_end_label"),
                     )
                 }
-                if (isItunesPreview && (selectedDurationSec > 30L || safeStartSec + selectedDurationSec > 30L)) {
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("00:00", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
+                    Text("Total: ${CameraRecordingHelper.formatMmSs(timelineDurationSec)}", style = MaterialTheme.typography.labelSmall, color = NoirTextMuted)
+                }
+
+                // Independent preview Music Volume control
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Preview Music Volume", style = MaterialTheme.typography.labelSmall, color = NoirTextSecondary)
+                        Text("${musicVolumePct}%", style = MaterialTheme.typography.labelSmall, color = SuccessGreen)
+                    }
+                    Slider(
+                        value = musicVolumePct.toFloat(),
+                        onValueChange = { musicVolumePct = CameraRecordingHelper.clampVolumePct(it.roundToInt()) },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = SuccessGreen,
+                            activeTrackColor = SuccessGreen,
+                            inactiveTrackColor = NoirBorder,
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("trim_volume_slider"),
+                    )
+                }
+
+                if (isItunesPreview && (selectedDurationSec > 30L || safeEndSec > 30L)) {
                     Text(
-                        text = "iTunes preview is ~23–30s. The selected part will loop automatically to fill your full ${selectedDurationSec}s video.",
+                        text = "Note: iTunes authorized previews are typically ~30s. If the selected end exceeds the preview length, the selected portion loops seamlessly.",
                         style = MaterialTheme.typography.labelSmall,
                         color = WarningAmber,
                     )
@@ -1343,48 +1552,57 @@ private fun SongClipSelectorContent(
             )
         }
 
-        // Preview clip button
-        OutlinedButton(
-            onClick = {
-                player.togglePlayPause(
-                    trackId = track.id,
-                    audioUrl = track.audioUrl,
-                    fallbackDurationSec = track.durationSec,
-                    clipStartMs = safeStartSec * 1000L,
-                    clipDurationMs = selectedDurationSec * 1000L,
-                    loop = true,
-                )
-            },
-            border = BorderStroke(1.dp, CrimsonPrimary),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .testTag("clip_preview_play_button"),
+        // Play / Pause / Preview Controls
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (isBuffering) {
-                CircularProgressIndicator(
-                    color = CrimsonPrimary,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Loading clip…", color = CrimsonPrimary)
-            } else {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause clip preview" else "Play clip preview",
-                    tint = CrimsonPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (isPlaying) "Pause Clip Preview" else "Preview ${selectedDurationSec}s Clip",
-                    color = CrimsonPrimary,
-                )
+            OutlinedButton(
+                onClick = {
+                    player.setVolume(CameraRecordingHelper.volumePctToFloat(musicVolumePct))
+                    player.togglePlayPause(
+                        trackId = track.id,
+                        audioUrl = track.audioUrl,
+                        fallbackDurationSec = timelineDurationSec,
+                        clipStartMs = safeStartSec * 1000L,
+                        clipDurationMs = selectedDurationSec * 1000L,
+                        loop = true,
+                    )
+                },
+                border = BorderStroke(1.dp, CrimsonPrimary),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("clip_preview_play_button"),
+            ) {
+                if (isBuffering) {
+                    CircularProgressIndicator(color = CrimsonPrimary, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Loading…", color = CrimsonPrimary)
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause preview" else "Play selected music segment",
+                        tint = CrimsonPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isPlaying) "Pause" else "Play", color = CrimsonPrimary)
+                }
+            }
+            OutlinedButton(
+                onClick = { replaySelectedSegment() },
+                border = BorderStroke(1.dp, SuccessGreen),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("trim_preview_segment_button"),
+            ) {
+                Text("Preview ${CameraRecordingHelper.formatMmSs(selectedDurationSec)}", color = SuccessGreen, maxLines = 1)
             }
         }
 
-        // Back / Confirm actions
+        // Back / Apply Music
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1405,6 +1623,7 @@ private fun SongClipSelectorContent(
                         track.copy(
                             clipStartSec = safeStartSec,
                             clipDurationSec = selectedDurationSec,
+                            musicVolumePct = musicVolumePct,
                         )
                     )
                 },
@@ -1416,7 +1635,7 @@ private fun SongClipSelectorContent(
             ) {
                 Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Confirm Clip", maxLines = 1)
+                Text("Apply Music", maxLines = 1)
             }
         }
     }
