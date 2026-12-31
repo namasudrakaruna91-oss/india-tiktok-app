@@ -21,40 +21,44 @@ import org.robolectric.annotation.Config
 class CameraMusicTrimTest {
 
     @Test
-    fun `camera recording allows up to 120s and auto stops at 120s`() {
-        assertEquals(120L, CameraRecordingHelper.MAX_RECORDING_DURATION_SEC)
-        listOf(30L, 60L, 90L, 120L).forEach { sec ->
+    fun `camera recording allows up to 180s and auto stops at 180s`() {
+        assertEquals(180L, CameraRecordingHelper.MAX_RECORDING_DURATION_SEC)
+        assertEquals(180_000L, CameraRecordingHelper.MAX_RECORDING_DURATION_MS)
+        listOf(30L, 60L, 120L, 180L).forEach { sec ->
             assertTrue("Expected $sec s to be allowed", CameraRecordingHelper.isDurationAllowed(sec))
             assertTrue("Expected upload validation to accept $sec s", FirebaseStorageHelper.validateVideoDuration(sec).isSuccess)
         }
-        assertFalse(CameraRecordingHelper.isDurationAllowed(121L))
-        val overTwoMin = FirebaseStorageHelper.validateVideoDuration(121L)
-        assertTrue(overTwoMin.isFailure)
-        assertTrue(overTwoMin.exceptionOrNull()?.message.orEmpty().contains("trim", ignoreCase = true))
+        assertFalse(CameraRecordingHelper.isDurationAllowed(181L))
+        val overThreeMin = FirebaseStorageHelper.validateVideoDuration(181L)
+        assertTrue(overThreeMin.isFailure)
+        assertTrue(overThreeMin.exceptionOrNull()?.message.orEmpty().contains("180"))
+        assertTrue(overThreeMin.exceptionOrNull()?.message.orEmpty().contains("trim", ignoreCase = true))
 
         assertFalse(CameraRecordingHelper.shouldAutoStop(30L))
         assertFalse(CameraRecordingHelper.shouldAutoStop(60L))
-        assertFalse(CameraRecordingHelper.shouldAutoStop(119L))
-        assertTrue(CameraRecordingHelper.shouldAutoStop(120L))
+        assertFalse(CameraRecordingHelper.shouldAutoStop(120L))
+        assertFalse(CameraRecordingHelper.shouldAutoStop(179L))
         assertTrue(CameraRecordingHelper.shouldAutoStop(180L))
+        assertTrue(CameraRecordingHelper.shouldAutoStop(200L))
     }
 
     @Test
-    fun `camera timer formats in strict MM SS and excludes paused duration`() {
+    fun `camera timer formats in strict MM SS up to 03 00 and excludes paused duration`() {
         assertEquals("00:00", CameraRecordingHelper.formatMmSs(0L))
         assertEquals("00:30", CameraRecordingHelper.formatMmSs(30L))
         assertEquals("01:00", CameraRecordingHelper.formatMmSs(60L))
         assertEquals("02:00", CameraRecordingHelper.formatMmSs(120L))
+        assertEquals("03:00", CameraRecordingHelper.formatMmSs(180L))
 
-        // Record 30s, pause for 45s, resume for 30s => total active is 60s (01:00)
-        val afterFirst = CameraRecordingHelper.computeElapsedMs(0L, 1_000L, 31_000L, isPaused = false)
-        assertEquals(30_000L, afterFirst)
-        val whilePaused = CameraRecordingHelper.computeElapsedMs(afterFirst, 0L, 76_000L, isPaused = true)
-        assertEquals(30_000L, whilePaused)
-        val afterResume = CameraRecordingHelper.computeElapsedSec(whilePaused, 76_000L, 106_000L, isPaused = false)
-        assertEquals(60L, afterResume)
-        assertEquals(0.5f, CameraRecordingHelper.computeRecordingProgress(60L), 0.001f)
-        assertEquals(1.0f, CameraRecordingHelper.computeRecordingProgress(120L), 0.001f)
+        // Record 90s, pause for 45s, resume for 90s => total active is 180s (03:00)
+        val afterFirst = CameraRecordingHelper.computeElapsedMs(0L, 1_000L, 91_000L, isPaused = false)
+        assertEquals(90_000L, afterFirst)
+        val whilePaused = CameraRecordingHelper.computeElapsedMs(afterFirst, 0L, 136_000L, isPaused = true)
+        assertEquals(90_000L, whilePaused)
+        val afterResume = CameraRecordingHelper.computeElapsedSec(whilePaused, 136_000L, 226_000L, isPaused = false)
+        assertEquals(180L, afterResume)
+        assertEquals(0.5f, CameraRecordingHelper.computeRecordingProgress(90L), 0.001f)
+        assertEquals(1.0f, CameraRecordingHelper.computeRecordingProgress(180L), 0.001f)
     }
 
     @Test

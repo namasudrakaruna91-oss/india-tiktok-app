@@ -1554,7 +1554,7 @@ class AppViewModel(
             if (durCheck.isFailure) {
                 val code = "VIDEO_TOO_LONG"
                 val msg = durCheck.exceptionOrNull()?.localizedMessage
-                    ?: "Video is longer than 2 minutes (120s). Please trim or cut it before uploading."
+                    ?: "Video is longer than 3 minutes (180s). Please trim or cut it before uploading."
                 UploadCrashLogStore.saveStepSync(
                     context = appContext,
                     stepNumber = 2,

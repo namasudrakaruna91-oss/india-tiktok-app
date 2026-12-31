@@ -1116,7 +1116,7 @@ fun UploadVideoScreen(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Short Video Only (video/* · Max 2 min · Any size)",
+                        "Short Video Only (video/* · Max 3 min · Any size)",
                         color = NoirTextPrimary,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -1292,7 +1292,7 @@ fun UploadVideoScreen(
                         color = WarningAmber,
                     )
                     Text(
-                        "Sirf video upload hoga (video/*). Max video length: 2 minutes (120s) · No file-size limit (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads run in the background and go live on Home immediately.",
+                        "Sirf video upload hoga (video/*). Max video length: 3 minutes (180s) · No file-size limit (videos over 90 MB are compressed automatically to 720p H.264 before upload). Uploads run in the background and go live on Home immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         color = NoirTextMuted,
                     )

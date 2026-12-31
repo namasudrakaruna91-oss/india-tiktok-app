@@ -54,7 +54,7 @@ data class AvatarUploadOutcome(
 object FirebaseStorageHelper {
     private const val TAG = "IndiaTikTokStorage"
     const val MAX_VIDEO_BYTES: Long = 500L * 1024L * 1024L // 500 MB
-    const val MAX_VIDEO_DURATION_SEC: Long = 120L          // 2 minutes (120 seconds) max per video upload
+    const val MAX_VIDEO_DURATION_SEC: Long = 180L          // 3 minutes (180 seconds) max per video upload
     const val MAX_AUDIO_BYTES: Long = 20L * 1024L * 1024L  // 20 MB
     const val MAX_IMAGE_BYTES: Long = 10L * 1024L * 1024L  // 10 MB
     const val MAX_AVATAR_BYTES: Long = 5L * 1024L * 1024L  // 5 MB
@@ -229,7 +229,7 @@ object FirebaseStorageHelper {
         if (durationSec > MAX_VIDEO_DURATION_SEC) {
             return Result.failure(
                 IllegalArgumentException(
-                    "Video is too long (${durationSec}s). Maximum allowed length is 2 minutes ($MAX_VIDEO_DURATION_SEC seconds). Please trim or cut your video to 2 minutes or shorter before uploading."
+                    "Video is too long (${durationSec}s). Maximum allowed length is 3 minutes ($MAX_VIDEO_DURATION_SEC seconds). Please trim or cut your video to 3 minutes or shorter before uploading."
                 )
             )
         }

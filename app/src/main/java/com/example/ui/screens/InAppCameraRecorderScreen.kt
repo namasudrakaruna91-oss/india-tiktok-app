@@ -104,9 +104,9 @@ import kotlin.math.abs
 
 /**
  * Full-screen in-app camera video recorder using built-in Android Camera2 + MediaRecorder
- * (zero extra dependencies) supporting up to 2 minutes (120 seconds):
+ * (zero extra dependencies) supporting up to 3 minutes (180 seconds):
  * - Start, Pause, Resume, and Stop controls with MM:SS timer and progress bar.
- * - Automatic stop at 120 seconds (02:00).
+ * - Automatic stop at 180 seconds (03:00).
  * - Synchronized music playback during recording and post-recording Preview.
  * - Post-recording Preview, Retake, and Next actions with independent Music & Original Volume controls.
  */
@@ -128,6 +128,7 @@ fun InAppCameraRecorderScreen(
     var useFrontCamera by remember { mutableStateOf(true) }
     var phase by remember { mutableStateOf(CameraRecordingPhase.IDLE) }
     var recordSeconds by remember { mutableLongStateOf(0L) }
+    var maxDurationReached by remember { mutableStateOf(false) }
     var accumulatedMs by remember { mutableLongStateOf(0L) }
     var segmentStartedAtMs by remember { mutableLongStateOf(0L) }
     var recordedFile by remember { mutableStateOf<File?>(null) }
@@ -422,11 +423,11 @@ fun InAppCameraRecorderScreen(
                         setOrientationHint(computeOrientationHint(useFrontCamera, sensorOrientation))
                         setOnInfoListener { _, what, _ ->
                             if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
-                                // Safety fallback if hardware timer reaches 120s first
+                                // Safety fallback if hardware timer reaches 180s first
                                 Handler(context.mainLooper).post {
                                     if (phase == CameraRecordingPhase.RECORDING || phase == CameraRecordingPhase.PAUSED) {
-                                        // Stop via state trigger below
                                         recordSeconds = CameraRecordingHelper.MAX_RECORDING_DURATION_SEC
+                                        maxDurationReached = true
                                     }
                                 }
                             }
@@ -475,6 +476,7 @@ fun InAppCameraRecorderScreen(
                             accumulatedMs = 0L
                             segmentStartedAtMs = SystemClock.elapsedRealtime()
                             recordSeconds = 0L
+                            maxDurationReached = false
                             phase = CameraRecordingPhase.RECORDING
                             val music = selectedMusic
                             if (music != null && music.audioUrl.isNotBlank()) {
@@ -617,13 +619,21 @@ fun InAppCameraRecorderScreen(
         recordedFile = null
         recordedUri = null
         recordSeconds = 0L
+        maxDurationReached = false
         accumulatedMs = 0L
         segmentStartedAtMs = 0L
         phase = CameraRecordingPhase.IDLE
         reopenNonce += 1
     }
 
-    // Accurate MM:SS timer excluding paused intervals, with automatic stop at 120 seconds (2 minutes)
+    LaunchedEffect(maxDurationReached) {
+        if (maxDurationReached && (phase == CameraRecordingPhase.RECORDING || phase == CameraRecordingPhase.PAUSED)) {
+            maxDurationReached = false
+            stopRecording(openPreview = true)
+        }
+    }
+
+    // Accurate MM:SS timer excluding paused intervals, with automatic stop at 180 seconds (3 minutes)
     LaunchedEffect(phase) {
         while (phase == CameraRecordingPhase.RECORDING) {
             val elapsedSec = CameraRecordingHelper.computeElapsedSec(
@@ -1103,7 +1113,7 @@ fun InAppCameraRecorderScreen(
                     }
                 }
 
-                // MM:SS Recording Timer + 2-minute progress bar
+                // MM:SS Recording Timer + 3-minute progress bar
                 if (isRecordingOrPaused) {
                     Surface(
                         color = if (phase == CameraRecordingPhase.PAUSED) WarningAmber else CrimsonPrimary,
@@ -1186,7 +1196,7 @@ fun InAppCameraRecorderScreen(
                 }
             }
 
-            // Bottom Controls: Start / Pause / Resume / Stop (max 02:00, auto-stops at 120s)
+            // Bottom Controls: Start / Pause / Resume / Stop (max 03:00, auto-stops at 180s)
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1201,14 +1211,15 @@ fun InAppCameraRecorderScreen(
                     border = BorderStroke(1.dp, Color(0x44FFFFFF)),
                     modifier = Modifier.testTag("camera_max_duration_badge"),
                 ) {
+                    val maxDurationLabel = CameraRecordingHelper.formatMmSs(CameraRecordingHelper.MAX_RECORDING_DURATION_SEC)
                     Text(
                         text = when (phase) {
                             CameraRecordingPhase.IDLE -> if (!cameraReady && cameraError == null) {
                                 "Starting camera…"
                             } else {
-                                "Record up to 02:00 (120 seconds)"
+                                "Record up to $maxDurationLabel (${CameraRecordingHelper.MAX_RECORDING_DURATION_SEC} seconds)"
                             }
-                            CameraRecordingPhase.RECORDING -> "Recording · ${CameraRecordingHelper.formatMmSs(recordSeconds)} / 02:00"
+                            CameraRecordingPhase.RECORDING -> "Recording · ${CameraRecordingHelper.formatMmSs(recordSeconds)} / $maxDurationLabel"
                             CameraRecordingPhase.PAUSED -> "Paused at ${CameraRecordingHelper.formatMmSs(recordSeconds)} · Resume or Stop"
                             CameraRecordingPhase.PREVIEW -> "Preview ready"
                         },

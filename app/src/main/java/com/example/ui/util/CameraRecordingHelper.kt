@@ -10,16 +10,16 @@ enum class CameraRecordingPhase {
 }
 
 /**
- * Pure helper for 2-minute (120s) in-app camera recording, MM:SS timer formatting,
+ * Pure helper for 3-minute (180s) in-app camera recording, MM:SS timer formatting,
  * pause/resume elapsed duration math, auto-stop enforcement, and audio mix volumes.
  */
 object CameraRecordingHelper {
-    const val MAX_RECORDING_DURATION_SEC: Long = 120L
+    const val MAX_RECORDING_DURATION_SEC: Long = 180L
     const val MAX_RECORDING_DURATION_MS: Long = MAX_RECORDING_DURATION_SEC * 1000L
     const val MIN_VALID_RECORDING_BYTES: Long = 1L
     const val DEFAULT_VOLUME_PCT: Int = 100
 
-    /** Formats seconds in strict MM:SS format (e.g. 0 -> "00:00", 65 -> "01:05", 120 -> "02:00"). */
+    /** Formats seconds in strict MM:SS format (e.g. 0 -> "00:00", 65 -> "01:05", 180 -> "03:00"). */
     fun formatMmSs(seconds: Long): String {
         val safe = seconds.coerceAtLeast(0L)
         val mins = safe / 60L
@@ -58,7 +58,7 @@ object CameraRecordingHelper {
         return (ms / 1000L).coerceIn(0L, maxSec.coerceAtLeast(1L))
     }
 
-    /** Returns true when recording must automatically stop at the 120-second (2-minute) cap. */
+    /** Returns true when recording must automatically stop at the 180-second (3-minute) cap. */
     fun shouldAutoStop(
         elapsedSec: Long,
         maxSec: Long = MAX_RECORDING_DURATION_SEC,
